@@ -1,0 +1,538 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Layers, Loader2, SlidersHorizontal, Upload, X } from 'lucide-react';
+import type {
+  AspectRatio,
+  GoogleAuthState,
+  MediaClip,
+  TimelineSettings,
+  TransitionStyle,
+} from './types/timeline';
+import {
+  getGoogleClientId,
+  requestGoogleAccessToken,
+  revokeGoogleToken,
+  saveRuntimeGoogleClientId,
+} from './services/googleAuth';
+import { pickFromGooglePhotos } from './services/googlePhotos';
+import { processLocalFiles } from './services/mediaProcessor';
+import { decodeUploadedAudioFile } from './services/bgmEngine';
+import { loadDemoTravelClips } from './services/demoData';
+import { computeTimelineSegments, sortClipsChronologically } from './utils/dateTime';
+import { Header } from './components/Header';
+import { EmptyWelcomeStage } from './components/EmptyWelcomeStage';
+import { PreviewStage } from './components/PreviewStage';
+import { ClipListPanel } from './components/ClipListPanel';
+import { StyleAudioPanel } from './components/StyleAudioPanel';
+import { ExportModal } from './components/ExportModal';
+import { GoogleConfigModal } from './components/GoogleConfigModal';
+
+type InspectorTab = 'clips' | 'style';
+
+interface ToastState {
+  type: 'info' | 'success' | 'error';
+  message: string;
+}
+
+export function App() {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photosAbortRef = useRef<AbortController | null>(null);
+
+  // Google Auth State
+  const [auth, setAuth] = useState<GoogleAuthState>(() => {
+    const cid = getGoogleClientId();
+    return {
+      isConfigured: Boolean(cid),
+      clientId: cid,
+      accessToken: null,
+      expiresAt: null,
+    };
+  });
+
+  // Timeline Clips & Settings
+  const [clips, setClips] = useState<MediaClip[]>([]);
+  const [settings, setSettings] = useState<TimelineSettings>({
+    aspectRatio: '9:16',
+    cutDuration: 1.5,
+    videoDurationMode: 'match-cut',
+    transitionStyle: 'countup',
+    bgmPreset: 'calm-travel',
+    bgmVolume: 0.72,
+  });
+
+  // UI & Playback State
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [activeClipId, setActiveClipId] = useState<string | null>(null);
+  const [seekTrigger, setSeekTrigger] = useState<{ time: number; seq: number } | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('clips');
+  const [busyMessage, setBusyMessage] = useState<string | null>(null);
+  const [isGooglePhotosPolling, setIsGooglePhotosPolling] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isGoogleConfigOpen, setIsGoogleConfigOpen] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const showToast = useCallback((type: ToastState['type'], message: string) => {
+    setToast({ type, message });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const { segments, totalDuration } = useMemo(
+    () => computeTimelineSegments(clips, settings),
+    [clips, settings]
+  );
+
+  const hasVideoClips = useMemo(() => clips.some((c) => c.kind === 'video'), [clips]);
+
+  // Append newly imported clips, auto-sort chronologically, and auto-play preview immediately
+  const ingestClips = useCallback(
+    (newClips: MediaClip[], sourceLabel: string) => {
+      if (newClips.length === 0) return;
+      setClips((prev) => sortClipsChronologically([...prev, ...newClips]));
+      setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
+      setIsPlaying(true);
+      setInspectorTab('clips');
+      const unknownCount = newClips.filter((c) => c.isTimeUnknown).length;
+      if (unknownCount > 0) {
+        showToast(
+          'info',
+          `${sourceLabel} ${newClips.length}개 불러옴 · 시간 미확인 ${unknownCount}건은 우측에서 입력할 수 있어요.`
+        );
+      } else {
+        showToast('success', `${sourceLabel} ${newClips.length}개를 촬영 시간순으로 정렬했습니다.`);
+      }
+    },
+    [showToast]
+  );
+
+  // Ensure a valid Google OAuth token (prompts sign-in if needed)
+  const ensureGoogleToken = useCallback(async (): Promise<string> => {
+    if (auth.accessToken && auth.expiresAt && auth.expiresAt > Date.now() + 15_000) {
+      return auth.accessToken;
+    }
+    if (!auth.clientId) {
+      setIsGoogleConfigOpen(true);
+      throw new Error('먼저 Google OAuth Client ID를 설정해주세요.');
+    }
+    const { accessToken, expiresAt } = await requestGoogleAccessToken(auth.clientId);
+    setAuth((prev) => ({ ...prev, accessToken, expiresAt }));
+    return accessToken;
+  }, [auth.accessToken, auth.clientId, auth.expiresAt]);
+
+  const handleGoogleSignIn = async () => {
+    try {
+      await ensureGoogleToken();
+      showToast('success', 'Google 계정이 연결되었습니다.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Google 로그인에 실패했습니다.');
+    }
+  };
+
+  const handleGoogleSignOut = () => {
+    if (auth.accessToken) {
+      revokeGoogleToken(auth.accessToken);
+    }
+    setAuth((prev) => ({ ...prev, accessToken: null, expiresAt: null }));
+    showToast('info', 'Google 계정 연결이 해제되었습니다.');
+  };
+
+  const handleSaveClientId = (newId: string) => {
+    saveRuntimeGoogleClientId(newId);
+    setAuth({
+      isConfigured: Boolean(newId),
+      clientId: newId,
+      accessToken: null,
+      expiresAt: null,
+    });
+    showToast(
+      'success',
+      newId ? 'Google Client ID가 저장되었습니다.' : 'Client ID가 초기화되었습니다 (로컬/데모 모드).'
+    );
+  };
+
+  // Google Photos Picker API flow
+  const handleGooglePhotosPick = async () => {
+    if (!auth.isConfigured) {
+      setIsGoogleConfigOpen(true);
+      return;
+    }
+
+    const controller = new AbortController();
+    photosAbortRef.current = controller;
+    setIsGooglePhotosPolling(true);
+    setBusyMessage('Google 계정 인증 확인 중...');
+
+    try {
+      const token = await ensureGoogleToken();
+      const pickedClips = await pickFromGooglePhotos(token, {
+        onStatus: (msg) => setBusyMessage(msg),
+        signal: controller.signal,
+      });
+
+      if (pickedClips.length === 0) {
+        showToast('info', '선택된 사진이나 동영상이 없습니다.');
+      } else {
+        ingestClips(pickedClips, 'Google Photos');
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Google Photos 불러오기 실패');
+    } finally {
+      photosAbortRef.current = null;
+      setIsGooglePhotosPolling(false);
+      setBusyMessage(null);
+    }
+  };
+
+  // Local file upload (images, HEIC, videos)
+  const handleLocalFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const arr = Array.from(fileList);
+      if (arr.length === 0) return;
+
+      setBusyMessage(`파일 ${arr.length}개 처리 중...`);
+      try {
+        const processed = await processLocalFiles(arr, (status) => setBusyMessage(status));
+        if (processed.length === 0) {
+          showToast('error', '지원하는 사진(.jpg, .png, .webp, .heic) 또는 동영상(.mp4, .mov) 파일이 없습니다.');
+        } else {
+          ingestClips(processed, '로컬 파일');
+        }
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : '파일 처리 중 오류가 발생했습니다.');
+      } finally {
+        setBusyMessage(null);
+      }
+    },
+    [ingestClips, showToast]
+  );
+
+  // Instant 1-Click Demo Trip Loader
+  const handleLoadDemo = async () => {
+    setBusyMessage('도쿄 · 교토 데모 여행 타임라인을 불러오는 중...');
+    try {
+      const demoClips = await loadDemoTravelClips();
+      setClips(sortClipsChronologically(demoClips));
+      setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
+      setIsPlaying(true);
+      setInspectorTab('clips');
+      showToast('success', '도쿄 · 교토 여행 데모 타임라인이 준비되었습니다.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '데모 샘플 로드에 실패했습니다.');
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  // Custom MP3/M4A BGM upload
+  const handleUploadCustomBgm = async (file: File) => {
+    setBusyMessage(`배경음악 디코딩 중: ${file.name}`);
+    try {
+      const buffer = await decodeUploadedAudioFile(file);
+      setSettings((prev) => ({
+        ...prev,
+        bgmPreset: 'custom',
+        customBgmName: file.name,
+        customBgmBuffer: buffer,
+      }));
+      showToast('success', `배경음악 '${file.name}'이 적용되었습니다.`);
+    } catch {
+      showToast('error', '오디오 파일을 디코딩할 수 없습니다. MP3, M4A, WAV 파일을 사용해주세요.');
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  // Clip metadata mutations
+  const handleUpdateTimestamp = useCallback((clipId: string, newTs: number) => {
+    setClips((prev) =>
+      prev.map((c) =>
+        c.id === clipId ? { ...c, capturedAt: newTs, isTimeUnknown: false } : c
+      )
+    );
+  }, []);
+
+  const handleUpdateLocation = useCallback((clipId: string, newLocation: string) => {
+    setClips((prev) =>
+      prev.map((c) => (c.id === clipId ? { ...c, location: newLocation } : c))
+    );
+  }, []);
+
+  const handleReorderClips = useCallback((fromIndex: number, toIndex: number) => {
+    setClips((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      if (!moved) return prev;
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteClip = useCallback((clipId: string) => {
+    setClips((prev) => {
+      const target = prev.find((c) => c.id === clipId);
+      if (target && target.source !== 'demo' && target.objectUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(target.objectUrl);
+      }
+      return prev.filter((c) => c.id !== clipId);
+    });
+  }, []);
+
+  const handleAutoSort = useCallback(() => {
+    setClips((prev) => sortClipsChronologically(prev));
+    setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
+    showToast('success', '촬영 시간순으로 재정렬했습니다.');
+  }, [showToast]);
+
+  const handleUpdateSettings = useCallback((patch: Partial<TimelineSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleSelectClip = useCallback((clipId: string, startTime: number) => {
+    setActiveClipId(clipId);
+    setSeekTrigger((prev) => ({ time: startTime + 0.01, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  // Global drag-and-drop file handlers
+  const handleDragOverWindow = (e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      setIsDraggingFiles(true);
+    }
+  };
+
+  const handleDropWindow = (e: React.DragEvent) => {
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      e.preventDefault();
+      setIsDraggingFiles(false);
+      handleLocalFiles(e.dataTransfer.files);
+    } else {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleOpenExport = () => {
+    setIsPlaying(false);
+    setIsExportOpen(true);
+  };
+
+  return (
+    <div
+      className="h-screen w-screen flex flex-col bg-[#09090b] text-zinc-100 overflow-hidden select-none"
+      onDragOver={handleDragOverWindow}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingFiles(false);
+      }}
+      onDrop={handleDropWindow}
+    >
+      {/* Hidden local file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*,.heic,.heif,.mov,.mp4,.webp,.jpg,.jpeg,.png"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) handleLocalFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Top Studio Header */}
+      <Header
+        auth={auth}
+        clipCount={clips.length}
+        isBusy={Boolean(busyMessage)}
+        onLocalUploadClick={() => fileInputRef.current?.click()}
+        onGooglePhotosClick={handleGooglePhotosPick}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSignOut={handleGoogleSignOut}
+        onOpenGoogleConfig={() => setIsGoogleConfigOpen(true)}
+        onLoadDemo={handleLoadDemo}
+        onOpenExport={handleOpenExport}
+      />
+
+      {/* Main Split Workspace: Left Stage + Right/Bottom Inspector */}
+      <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {/* Left: Preview Stage */}
+        <section className="flex-1 min-h-[52vh] lg:min-h-0 studio-stage-backdrop relative overflow-hidden">
+          {clips.length === 0 ? (
+            <EmptyWelcomeStage
+              isConfigured={auth.isConfigured}
+              isBusy={Boolean(busyMessage)}
+              onLocalUploadClick={() => fileInputRef.current?.click()}
+              onGooglePhotosClick={handleGooglePhotosPick}
+              onLoadDemo={handleLoadDemo}
+              onOpenGoogleConfig={() => setIsGoogleConfigOpen(true)}
+            />
+          ) : (
+            <PreviewStage
+              segments={segments}
+              totalDuration={totalDuration}
+              settings={settings}
+              isPlaying={isPlaying}
+              activeClipId={activeClipId}
+              seekTrigger={seekTrigger}
+              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onPlayingChange={setIsPlaying}
+              onActiveClipChange={setActiveClipId}
+              onChangeAspectRatio={(aspectRatio: AspectRatio) =>
+                handleUpdateSettings({ aspectRatio })
+              }
+              onChangeTransitionStyle={(transitionStyle: TransitionStyle) =>
+                handleUpdateSettings({ transitionStyle })
+              }
+            />
+          )}
+        </section>
+
+        {/* Right (Bottom on Mobile): Studio Editor Inspector */}
+        <aside className="w-full lg:w-[390px] xl:w-[420px] h-[44vh] lg:h-full shrink-0 border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#0e0e11] flex flex-col min-h-0">
+          {/* Inspector Tabs */}
+          <div className="grid grid-cols-2 border-b border-white/[0.08] p-1.5 gap-1 shrink-0 bg-[#0c0c0f]">
+            <button
+              id="tab-clips"
+              type="button"
+              onClick={() => setInspectorTab('clips')}
+              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                inspectorTab === 'clips'
+                  ? 'bg-zinc-800/90 text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>타임라인 컷</span>
+              {clips.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-zinc-950 text-[10px] font-mono text-zinc-400">
+                  {clips.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              id="tab-style"
+              type="button"
+              onClick={() => setInspectorTab('style')}
+              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                inspectorTab === 'style'
+                  ? 'bg-zinc-800/90 text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>스타일 · BGM</span>
+            </button>
+          </div>
+
+          {/* Active Inspector Tab Body */}
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {inspectorTab === 'clips' ? (
+              <ClipListPanel
+                clips={clips}
+                segments={segments}
+                activeClipId={activeClipId}
+                onSelectClip={handleSelectClip}
+                onUpdateTimestamp={handleUpdateTimestamp}
+                onUpdateLocation={handleUpdateLocation}
+                onReorderClips={handleReorderClips}
+                onDeleteClip={handleDeleteClip}
+                onAutoSortChronological={handleAutoSort}
+                onAddMoreClick={() => fileInputRef.current?.click()}
+              />
+            ) : (
+              <StyleAudioPanel
+                settings={settings}
+                hasVideoClips={hasVideoClips}
+                onUpdateSettings={handleUpdateSettings}
+                onUploadCustomBgm={handleUploadCustomBgm}
+              />
+            )}
+          </div>
+        </aside>
+      </main>
+
+      {/* Global File Drag-and-Drop Overlay */}
+      {isDraggingFiles && (
+        <div
+          className="fixed inset-0 z-50 bg-zinc-950/85 backdrop-blur-md flex items-center justify-center p-6"
+          onDragLeave={() => setIsDraggingFiles(false)}
+        >
+          <div className="max-w-md w-full rounded-2xl border-2 border-dashed border-amber-400/60 bg-zinc-900/80 p-10 text-center space-y-3">
+            <div className="w-12 h-12 rounded-xl bg-amber-500/15 text-amber-300 flex items-center justify-center mx-auto">
+              <Upload className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-semibold text-zinc-100">
+              여기에 사진과 동영상을 놓으세요
+            </h3>
+            <p className="text-xs text-zinc-400">
+              .JPG · .PNG · .WEBP · .HEIC · .MP4 · .MOV 자동 정렬 및 지명 추출
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Busy / Polling Floating Status Pill */}
+      {busyMessage && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-full bg-zinc-900/95 border border-white/[0.14] shadow-2xl flex items-center gap-3 max-w-[92vw]">
+          <Loader2 className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
+          <span className="text-xs font-medium text-zinc-100 truncate">{busyMessage}</span>
+          {isGooglePhotosPolling && (
+            <button
+              type="button"
+              onClick={() => photosAbortRef.current?.abort()}
+              className="text-[11px] font-medium text-zinc-400 hover:text-zinc-100 pl-2 border-l border-white/10 cursor-pointer shrink-0"
+            >
+              취소
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && !busyMessage && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-full bg-zinc-900/95 border border-white/[0.12] shadow-2xl flex items-center gap-2.5 max-w-[92vw]">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              toast.type === 'success'
+                ? 'bg-emerald-400'
+                : toast.type === 'error'
+                  ? 'bg-red-400'
+                  : 'bg-amber-400'
+            }`}
+          />
+          <span className="text-xs font-medium text-zinc-100">{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* MP4 Export & Google Drive Upload Modal */}
+      <ExportModal
+        isOpen={isExportOpen}
+        segments={segments}
+        settings={settings}
+        auth={auth}
+        onClose={() => setIsExportOpen(false)}
+        onEnsureGoogleToken={ensureGoogleToken}
+      />
+
+      {/* Google OAuth Client ID Config Modal */}
+      <GoogleConfigModal
+        isOpen={isGoogleConfigOpen}
+        currentClientId={auth.clientId}
+        onSaveClientId={handleSaveClientId}
+        onClose={() => setIsGoogleConfigOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,116 @@
+export type MediaKind = 'photo' | 'video';
+export type MediaSource = 'local' | 'google-photos' | 'demo';
+
+export type AspectRatio = '9:16' | '1:1' | '16:9';
+export type TransitionStyle = 'fade' | 'countup';
+export type CutDuration = 1.5 | 3 | 5;
+export type VideoDurationMode = 'match-cut' | 'original';
+
+export type BgmPresetId = 'calm-travel' | 'upbeat-vlog' | 'emotional-piano' | 'custom' | 'none';
+
+export interface AspectRatioSpec {
+  id: AspectRatio;
+  label: string;
+  sublabel: string;
+  width: number;
+  height: number;
+}
+
+export const ASPECT_RATIO_SPECS: Record<AspectRatio, AspectRatioSpec> = {
+  '9:16': {
+    id: '9:16',
+    label: '9:16',
+    sublabel: '릴스 · 쇼츠',
+    width: 1080,
+    height: 1920,
+  },
+  '1:1': {
+    id: '1:1',
+    label: '1:1',
+    sublabel: '인스타 피드',
+    width: 1080,
+    height: 1080,
+  },
+  '16:9': {
+    id: '16:9',
+    label: '16:9',
+    sublabel: '가로형',
+    width: 1920,
+    height: 1080,
+  },
+};
+
+export interface MediaClip {
+  id: string;
+  kind: MediaKind;
+  source: MediaSource;
+  filename: string;
+  objectUrl: string;
+  thumbnailUrl: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  /** Video natural duration in seconds (for video clips) */
+  naturalDuration?: number;
+  /** Capture timestamp in epoch milliseconds. Null/undefined if unknown, fallback used for sorting */
+  capturedAt: number | null;
+  /** True when original EXIF/metadata lacked a capture timestamp */
+  isTimeUnknown: boolean;
+  /** GPS coordinates if present */
+  latitude?: number;
+  longitude?: number;
+  /** Display location name for bottom-right overlay */
+  location: string;
+  /** True while reverse geocoding is in flight */
+  isGeocoding?: boolean;
+  /** Loaded HTMLImageElement or HTMLVideoElement for fast canvas drawing */
+  element?: HTMLImageElement | HTMLVideoElement;
+}
+
+export interface TimelineSettings {
+  aspectRatio: AspectRatio;
+  cutDuration: CutDuration;
+  videoDurationMode: VideoDurationMode;
+  transitionStyle: TransitionStyle;
+  bgmPreset: BgmPresetId;
+  bgmVolume: number; // 0..1
+  customBgmName?: string;
+  customBgmBuffer?: AudioBuffer;
+  customBgmUrl?: string;
+}
+
+export interface ClipSegment {
+  clip: MediaClip;
+  index: number;
+  startTime: number;
+  endTime: number;
+  duration: number;
+}
+
+export interface GoogleAuthState {
+  isConfigured: boolean;
+  clientId: string;
+  accessToken: string | null;
+  expiresAt: number | null;
+  userEmail?: string;
+  userName?: string;
+  userPicture?: string;
+}
+
+export type ExportEngine = 'webcodecs' | 'ffmpeg';
+
+export interface ExportProgress {
+  stage: 'preparing' | 'audio' | 'encoding' | 'muxing' | 'done' | 'error' | 'cancelled';
+  percent: number; // 0..100
+  message: string;
+  engine: ExportEngine;
+  currentFrame?: number;
+  totalFrames?: number;
+}
+
+export interface DriveUploadResult {
+  fileId: string;
+  fileName: string;
+  webViewLink: string;
+  folderId: string;
+}
