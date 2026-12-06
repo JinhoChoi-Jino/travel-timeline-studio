@@ -18,10 +18,14 @@ const EXPORT_FPS = 30;
 const AUDIO_CHANNELS = 2;
 const AUDIO_SAMPLE_RATE = 48000;
 
+// Prioritize Constrained Baseline / Baseline profiles + latencyMode: 'realtime'
+// so Apple VideoToolbox / Chrome encoders NEVER emit B-frames (WebCodecs lacks DTS,
+// and B-frames without ctts cause Google Drive server-side processing to hang forever).
 const H264_CODEC_CANDIDATES = [
-  'avc1.640028', // High Profile Level 4.0 (1080p30)
-  'avc1.4d0028', // Main Profile Level 4.0
-  'avc1.420028', // Baseline Profile Level 4.0
+  'avc1.42E028', // Constrained Baseline Level 4.0 (1080p30, strictly no B-frames)
+  'avc1.420028', // Baseline Profile Level 4.0 (strictly no B-frames)
+  'avc1.4d4028', // Main Profile Level 4.0 (no B-frames with latencyMode: 'realtime')
+  'avc1.640028', // High Profile Level 4.0 (fallback with latencyMode: 'realtime')
   'avc1.42E01F', // Constrained Baseline Level 3.1
 ];
 
@@ -39,8 +43,9 @@ async function findSupportedWebCodecsConfig(width: number, height: number): Prom
       codec,
       width,
       height,
-      bitrate: width * height >= 1920 * 1080 ? 8_000_000 : 5_500_000,
+      bitrate: width * height >= 1920 * 1080 ? 6_000_000 : 4_500_000,
       framerate: EXPORT_FPS,
+      latencyMode: 'realtime',
       avc: { format: 'avc' },
     };
     try {
@@ -151,6 +156,8 @@ async function muxAudioWithFFmpeg(
     });
 
     const exitCode = await ffmpeg.exec([
+      '-fflags',
+      '+genpts',
       '-i',
       'video.mp4',
       '-i',
@@ -321,9 +328,8 @@ async function encodeWithWebCodecs(
     audioEncoder.close();
   }
 
-  // Render & encode video frames deterministically at 30fps
+  // Render & encode video frames deterministically at exact 30.000fps
   const totalFrames = Math.max(1, Math.ceil(totalDuration * EXPORT_FPS));
-  const frameDurationUs = Math.round(1_000_000 / EXPORT_FPS);
   const maxVideoPct = pcmAudio && !includeAudio ? 84 : 94;
 
   for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
@@ -354,9 +360,11 @@ async function encodeWithWebCodecs(
 
     renderTimelineFrame(ctx, segments, settings, timeSec);
 
+    const frameStartUs = Math.round((frameIdx * 1_000_000) / EXPORT_FPS);
+    const frameNextUs = Math.round(((frameIdx + 1) * 1_000_000) / EXPORT_FPS);
     const videoFrame = new VideoFrame(canvas, {
-      timestamp: frameIdx * frameDurationUs,
-      duration: frameDurationUs,
+      timestamp: frameStartUs,
+      duration: Math.max(1, frameNextUs - frameStartUs),
     });
 
     const keyFrame = frameIdx % (EXPORT_FPS * 2) === 0;

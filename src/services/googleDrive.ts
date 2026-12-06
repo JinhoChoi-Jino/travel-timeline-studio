@@ -3,10 +3,12 @@ import type { DriveUploadResult } from '../types/timeline';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
 const TARGET_FOLDER_NAME = 'Travel_Timeline_Videos';
+const MULTIPART_MAX_BYTES = 5 * 1024 * 1024; // Google Drive multipart upload limit: 5 MB
 
 interface DriveFileItem {
   id: string;
   name: string;
+  size?: string;
   webViewLink?: string;
 }
 
@@ -57,19 +59,69 @@ async function ensureTimelineFolder(accessToken: string): Promise<string> {
 }
 
 /**
- * Upload an MP4 Blob into Drive root/Travel_Timeline_Videos using multipart/related upload.
+ * Upload using Google Drive API v3 Resumable Upload (`uploadType=resumable`).
+ * Required by Google Drive for binary video files larger than 5 MB so MP4 bytes
+ * are never truncated or corrupted by multipart framing.
  */
-export async function uploadMp4ToGoogleDrive(
+async function uploadResumable(
   accessToken: string,
+  folderId: string,
   mp4Blob: Blob,
-  fileName: string,
-  onStatus?: (message: string) => void
-): Promise<DriveUploadResult> {
-  onStatus?.(`Google Drive에서 '${TARGET_FOLDER_NAME}' 폴더 확인 중...`);
-  const folderId = await ensureTimelineFolder(accessToken);
+  fileName: string
+): Promise<DriveFileItem> {
+  const initRes = await fetch(
+    `${DRIVE_UPLOAD_API}?uploadType=resumable&fields=id,name,size,webViewLink`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': 'video/mp4',
+        'X-Upload-Content-Length': String(mp4Blob.size),
+      },
+      body: JSON.stringify({
+        name: fileName,
+        mimeType: 'video/mp4',
+        parents: [folderId],
+      }),
+    }
+  );
 
-  onStatus?.(`'${fileName}' 멀티파트 업로드 중...`);
+  if (!initRes.ok) {
+    const errText = await initRes.text().catch(() => '');
+    throw new Error(`Resumable 업로드 세션 생성 실패 (${initRes.status}): ${errText || initRes.statusText}`);
+  }
 
+  const sessionUri = initRes.headers.get('Location');
+  if (!sessionUri) {
+    throw new Error('NO_LOCATION_HEADER');
+  }
+
+  const putRes = await fetch(sessionUri, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'video/mp4',
+    },
+    body: mp4Blob,
+  });
+
+  if (!putRes.ok) {
+    const errText = await putRes.text().catch(() => '');
+    throw new Error(`Google Drive 영상 업로드 실패 (${putRes.status}): ${errText || putRes.statusText}`);
+  }
+
+  return putRes.json();
+}
+
+/**
+ * Upload using Google Drive API v3 Multipart Upload (`uploadType=multipart`) for <= 5 MB files.
+ */
+async function uploadMultipart(
+  accessToken: string,
+  folderId: string,
+  mp4Blob: Blob,
+  fileName: string
+): Promise<DriveFileItem> {
   const boundary = `chronocut_mp4_boundary_${Date.now()}`;
   const metadata = {
     name: fileName,
@@ -90,7 +142,7 @@ export async function uploadMp4ToGoogleDrive(
     type: `multipart/related; boundary=${boundary}`,
   });
 
-  const uploadUrl = `${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,name,webViewLink`;
+  const uploadUrl = `${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,name,size,webViewLink`;
   const uploadRes = await fetch(uploadUrl, {
     method: 'POST',
     headers: {
@@ -105,7 +157,43 @@ export async function uploadMp4ToGoogleDrive(
     throw new Error(`Google Drive 업로드 실패 (${uploadRes.status}): ${errText || uploadRes.statusText}`);
   }
 
-  const uploaded: DriveFileItem = await uploadRes.json();
+  return uploadRes.json();
+}
+
+/**
+ * Upload an MP4 Blob into Drive root/Travel_Timeline_Videos.
+ * Uses `uploadType=resumable` for MP4s > 5 MB (Google Drive official limit for multipart is 5 MB)
+ * and `uploadType=multipart` for <= 5 MB files.
+ */
+export async function uploadMp4ToGoogleDrive(
+  accessToken: string,
+  mp4Blob: Blob,
+  fileName: string,
+  onStatus?: (message: string) => void
+): Promise<DriveUploadResult> {
+  onStatus?.(`Google Drive에서 '${TARGET_FOLDER_NAME}' 폴더 확인 중...`);
+  const folderId = await ensureTimelineFolder(accessToken);
+
+  const sizeMb = (mp4Blob.size / (1024 * 1024)).toFixed(2);
+  let uploaded: DriveFileItem;
+
+  if (mp4Blob.size > MULTIPART_MAX_BYTES) {
+    onStatus?.(`'${fileName}' (${sizeMb}MB) Resumable 업로드 중...`);
+    try {
+      uploaded = await uploadResumable(accessToken, folderId, mp4Blob, fileName);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'NO_LOCATION_HEADER') {
+        onStatus?.(`'${fileName}' 멀티파트 업로드 중...`);
+        uploaded = await uploadMultipart(accessToken, folderId, mp4Blob, fileName);
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    onStatus?.(`'${fileName}' (${sizeMb}MB) 멀티파트 업로드 중...`);
+    uploaded = await uploadMultipart(accessToken, folderId, mp4Blob, fileName);
+  }
+
   const webViewLink =
     uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`;
 
