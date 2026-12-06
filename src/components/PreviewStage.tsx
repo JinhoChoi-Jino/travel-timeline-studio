@@ -273,6 +273,10 @@ export function PreviewStage({
         const vid = seg.clip.element;
         vid.muted = true;
         vid.playsInline = true;
+        vid.dataset.playPending = '0';
+        if (vid.preload !== 'auto') {
+          vid.preload = 'auto';
+        }
         if (vid.paused) {
           const p = vid.play();
           if (p && typeof p.then === 'function') {
@@ -296,11 +300,13 @@ export function PreviewStage({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Sync video elements for active segment (respecting auto-extracted 3s highlight offset)
+      // Sync video elements for active segment + look ahead 1.5s to preload upcoming video segments
       for (const seg of segments) {
         if (seg.clip.kind === 'video' && seg.clip.element instanceof HTMLVideoElement) {
           const vid = seg.clip.element;
           const isActive = timeSec >= seg.startTime && timeSec < seg.endTime;
+          const isUpcoming = seg.startTime > timeSec && seg.startTime - timeSec <= 1.5;
+
           if (isActive) {
             const startOffset = seg.clip.clipStartTime ?? 0;
             const maxT = Math.max((vid.duration || 0.1) - 0.05, 0);
@@ -311,8 +317,18 @@ export function PreviewStage({
                 vid.preload = 'auto';
               }
               if (vid.paused) {
-                vid.play().catch(() => {});
-                if (!vid.seeking && Math.abs(vid.currentTime - targetT) > 0.06) {
+                // Only attempt play() if not already blocked, otherwise smoothly step frames when not seeking
+                if (vid.dataset.playPending !== '1') {
+                  vid.dataset.playPending = '1';
+                  vid.play()
+                    .then(() => {
+                      vid.dataset.playPending = '0';
+                    })
+                    .catch(() => {
+                      vid.dataset.playPending = 'blocked';
+                    });
+                }
+                if (!vid.seeking && Math.abs(vid.currentTime - targetT) > 0.07) {
                   try {
                     vid.currentTime = targetT;
                   } catch {
@@ -334,6 +350,19 @@ export function PreviewStage({
                 } catch {
                   // Ignore seek error
                 }
+              }
+            }
+          } else if (isUpcoming && playingVideos) {
+            if (!vid.paused) vid.pause();
+            if (vid.preload !== 'auto') {
+              vid.preload = 'auto';
+            }
+            const startOffset = seg.clip.clipStartTime ?? 0;
+            if (!vid.seeking && Math.abs(vid.currentTime - startOffset) > 0.08) {
+              try {
+                vid.currentTime = startOffset;
+              } catch {
+                // Ignore preload seek error
               }
             }
           } else if (!vid.paused) {

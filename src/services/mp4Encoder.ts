@@ -439,17 +439,17 @@ class UniversalVideoFrameStepper {
   }
 
   async advanceToFrame(segments: ClipSegment[], timeSec: number): Promise<void> {
-    // Locate active video segment (if any) at `timeSec`
+    // Locate active video segment (if any) at `timeSec` AND look ahead 1.2s to preload upcoming video clips
     let activeSeg: ClipSegment | null = null;
     for (const seg of segments) {
-      if (
-        seg.clip.kind === 'video' &&
-        seg.clip.element instanceof HTMLVideoElement &&
-        timeSec >= seg.startTime - 0.005 &&
-        timeSec < seg.endTime + 0.02
-      ) {
-        activeSeg = seg;
-        break;
+      if (seg.clip.kind === 'video' && seg.clip.element instanceof HTMLVideoElement) {
+        if (timeSec >= seg.startTime - 0.005 && timeSec < seg.endTime + 0.02) {
+          activeSeg = seg;
+        } else if (seg.startTime > timeSec && seg.startTime - timeSec <= 1.2) {
+          if (seg.clip.element.preload !== 'auto') {
+            seg.clip.element.preload = 'auto';
+          }
+        }
       }
     }
 
@@ -468,6 +468,14 @@ class UniversalVideoFrameStepper {
     const localTime = Math.max(0, timeSec - activeSeg.startTime);
     const maxPlayable = Math.max((vid.duration || 0.1) - 0.04, 0);
     const targetT = Math.min(startOffset + localTime, maxPlayable);
+
+    // Free previous crossfade snapshot GPU canvas as soon as crossfade window ends
+    if (localTime > 0.45 && this.prevClipId && this.prevSnapshotCanvas && this.prevSnapshotCanvas.width > 0) {
+      this.mediaOverrideMap.delete(this.prevClipId);
+      this.prevSnapshotCanvas.width = 0;
+      this.prevSnapshotCanvas.height = 0;
+      this.prevClipId = null;
+    }
 
     // Already using FFmpeg slice fallback for this clip -> serve crisp monotonic 24fps frame directly
     if (this.ffmpegSliceClipId === activeSeg.clip.id && this.ffmpegSliceBlobs.length > 0) {
@@ -570,6 +578,10 @@ class UniversalVideoFrameStepper {
     if (clearAll) {
       this.mediaOverrideMap.clear();
       this.prevClipId = null;
+      if (this.prevSnapshotCanvas) {
+        this.prevSnapshotCanvas.width = 0;
+        this.prevSnapshotCanvas.height = 0;
+      }
     }
   }
 }
@@ -874,6 +886,8 @@ async function encodeWithWebCodecs(
     };
   } finally {
     videoStepper.pauseActive();
+    canvas.width = 0;
+    canvas.height = 0;
     if (videoEncoder.state !== 'closed') {
       try {
         videoEncoder.close();
@@ -918,14 +932,15 @@ async function encodeWithFFmpeg(
     signal
   );
 
+  let exportCanvas: HTMLCanvasElement | null = null;
   try {
     if (signal?.aborted) throw new Error('CANCELLED');
 
     const { width, height, fps } = exportSpec;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
+    exportCanvas = document.createElement('canvas');
+    exportCanvas.width = width;
+    exportCanvas.height = height;
+    const ctx = exportCanvas.getContext('2d');
     if (!ctx) {
       throw new Error('2D 캔버스 컨텍스트를 생성할 수 없습니다.');
     }
@@ -941,7 +956,7 @@ async function encodeWithFFmpeg(
       renderTimelineFrame(ctx, segments, settings, timeSec, videoStepper.mediaOverrideMap);
 
       const frameBlob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, 'image/jpeg', 0.9)
+        exportCanvas?.toBlob(resolve, 'image/jpeg', 0.9)
       );
       if (!frameBlob) throw new Error('프레임 캡처에 실패했습니다.');
       const frameBytes = new Uint8Array(await frameBlob.arrayBuffer());
@@ -1038,6 +1053,10 @@ async function encodeWithFFmpeg(
     return new Blob([mp4Bytes], { type: 'video/mp4' });
   } finally {
     videoStepper.pauseActive();
+    if (exportCanvas) {
+      exportCanvas.width = 0;
+      exportCanvas.height = 0;
+    }
     ffmpeg.terminate();
   }
 }

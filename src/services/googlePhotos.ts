@@ -386,6 +386,11 @@ export async function pickFromGooglePhotos(
             decodeResizedImageSource(blob, objectUrl, 1920),
           ]);
 
+          const finalUrl = decoded.resizedUrl ?? objectUrl;
+          if (decoded.resizedUrl && objectUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(objectUrl);
+          }
+
           if (capturedAt === null && exif.capturedAt !== null) {
             capturedAt = exif.capturedAt;
           }
@@ -400,9 +405,9 @@ export async function pickFromGooglePhotos(
             kind: 'photo',
             source: 'google-photos',
             filename,
-            objectUrl,
-            thumbnailUrl: objectUrl,
-            mimeType: item.mediaFile.mimeType || 'image/jpeg',
+            objectUrl: finalUrl,
+            thumbnailUrl: finalUrl,
+            mimeType: decoded.resizedUrl ? 'image/jpeg' : item.mediaFile.mimeType || 'image/jpeg',
             width: decoded.width || item.mediaFile.mediaFileMetadata?.width || 1080,
             height: decoded.height || item.mediaFile.mediaFileMetadata?.height || 1920,
             capturedAt,

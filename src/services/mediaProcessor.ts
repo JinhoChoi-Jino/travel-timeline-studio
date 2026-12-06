@@ -91,7 +91,7 @@ export function probeVideoElementPixels(video: HTMLVideoElement): VideoPixelProb
       sharedProbeCtx = sharedProbeCanvas.getContext('2d', { willReadFrequently: true });
     }
     const ctx = sharedProbeCtx;
-    if (!ctx) return { hasAlpha: true, maxRgb: 255, hasVisiblePixels: true };
+    if (!ctx) return { hasAlpha: false, maxRgb: 0, hasVisiblePixels: false };
 
     ctx.clearRect(0, 0, 16, 16);
     ctx.drawImage(video, 0, 0, 16, 16);
@@ -113,7 +113,7 @@ export function probeVideoElementPixels(video: HTMLVideoElement): VideoPixelProb
     }
     return { hasAlpha, maxRgb, hasVisiblePixels: hasAlpha && maxRgb > 6 };
   } catch {
-    return { hasAlpha: true, maxRgb: 255, hasVisiblePixels: true };
+    return { hasAlpha: false, maxRgb: 0, hasVisiblePixels: false };
   }
 }
 
@@ -131,19 +131,21 @@ export function unlockVideosForExport(clips: MediaClip[]): void {
       if (vid.preload !== 'auto') {
         vid.preload = 'auto';
       }
-      try {
-        const p = vid.play();
-        if (p && typeof p.then === 'function') {
-          p.then(() => {
-            try {
-              vid.pause();
-            } catch {
-              // Ignore
-            }
-          }).catch(() => {});
+      if (vid.readyState < 2) {
+        try {
+          const p = vid.play();
+          if (p && typeof p.then === 'function') {
+            p.then(() => {
+              try {
+                vid.pause();
+              } catch {
+                // Ignore
+              }
+            }).catch(() => {});
+          }
+        } catch {
+          // Ignore
         }
-      } catch {
-        // Ignore
       }
     }
   }
@@ -434,16 +436,77 @@ export async function loadImageElement(url: string, retries = 2): Promise<HTMLIm
 }
 
 const MAX_CACHED_IMAGE_DIM = 1920;
+const SAFARI_MAX_CACHED_IMAGE_DIM = 1440;
 
 /**
- * Decode & downscale 4K+ high-resolution photos to <=1920px in memory using `createImageBitmap`
- * so both live Canvas preview and MP4 frame encoding stay blazing fast and memory-light.
+ * Decode & downscale 4K+ high-resolution photos cleanly WITHOUT exhausting iOS Safari's strict
+ * GPU Canvas / ImageBitmap memory limit (256-384MB — exceeding it causes Safari hardware video
+ * frames to render SOLID BLACK when photos and videos are combined!).
+ *
+ * - On Safari / iOS WebKit: never pin uncompressed ImageBitmaps or leak resize canvases.
+ *   Decodes via hardware `<img>`, downscales >1440px photos to a compact ~120KB JPEG Blob,
+ *   IMMEDIATELY frees the temporary `<canvas>` (`width = 0; height = 0`), and caches as `<img>`
+ *   so iOS WebKit manages texture memory automatically and videos never starve!
+ * - On Chrome / Firefox / Edge: uses fast `createImageBitmap` <=1920px and immediately frees
+ *   any temporary fallback canvas (`width = 0; height = 0`).
  */
 export async function decodeResizedImageSource(
   blob: Blob,
   objectUrl: string,
   maxDim = MAX_CACHED_IMAGE_DIM
-): Promise<{ element: HTMLImageElement | ImageBitmap; width: number; height: number }> {
+): Promise<{
+  element: HTMLImageElement | ImageBitmap;
+  width: number;
+  height: number;
+  resizedUrl?: string;
+}> {
+  if (isSafariBrowser()) {
+    const effectiveMax = Math.min(maxDim, SAFARI_MAX_CACHED_IMAGE_DIM);
+    const imgEl = await loadImageElement(objectUrl);
+    const w = imgEl.naturalWidth || 1080;
+    const h = imgEl.naturalHeight || 1920;
+    const maxSide = Math.max(w, h);
+
+    if (maxSide <= effectiveMax) {
+      return { element: imgEl, width: w, height: h };
+    }
+
+    const scale = effectiveMax / maxSide;
+    const targetW = Math.max(1, Math.round(w * scale));
+    const targetH = Math.max(1, Math.round(h * scale));
+
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = targetW;
+    tempCanvas.height = targetH;
+    try {
+      const ctx = tempCanvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(imgEl, 0, 0, targetW, targetH);
+        const jpegBlob = await new Promise<Blob | null>((resolve) =>
+          tempCanvas.toBlob(resolve, 'image/jpeg', 0.88)
+        );
+        if (jpegBlob && jpegBlob.size > 512) {
+          const resizedUrl = URL.createObjectURL(jpegBlob);
+          const resizedImg = await loadImageElement(resizedUrl);
+          return {
+            element: resizedImg,
+            width: resizedImg.naturalWidth || targetW,
+            height: resizedImg.naturalHeight || targetH,
+            resizedUrl,
+          };
+        }
+      }
+    } catch {
+      // Fall back to original imgEl
+    } finally {
+      // CRITICAL on iOS Safari: immediately release GPU canvas backing store
+      tempCanvas.width = 0;
+      tempCanvas.height = 0;
+    }
+
+    return { element: imgEl, width: w, height: h };
+  }
+
   if (typeof createImageBitmap === 'function') {
     try {
       const raw = await createImageBitmap(blob);
@@ -465,16 +528,20 @@ export async function decodeResizedImageSource(
         raw.close();
         return { element: resized, width: resized.width, height: resized.height };
       } catch {
-        // Fallback for browsers without createImageBitmap resizeWidth/resizeHeight support
         const canvas = document.createElement('canvas');
         canvas.width = targetW;
         canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(raw, 0, 0, targetW, targetH);
-          raw.close();
-          const resized = await createImageBitmap(canvas);
-          return { element: resized, width: targetW, height: targetH };
+        try {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(raw, 0, 0, targetW, targetH);
+            raw.close();
+            const resized = await createImageBitmap(canvas);
+            return { element: resized, width: targetW, height: targetH };
+          }
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
         }
         return { element: raw, width: raw.width, height: raw.height };
       }
@@ -932,7 +999,15 @@ export async function processLocalFilesStreaming(
           const nativeUrl = objectUrl || URL.createObjectURL(file);
           try {
             const decoded = await decodeResizedImageSource(file, nativeUrl, MAX_CACHED_IMAGE_DIM);
-            return { objectUrl: nativeUrl, finalMime, decoded };
+            const finalUrl = decoded.resizedUrl ?? nativeUrl;
+            if (decoded.resizedUrl && nativeUrl.startsWith('blob:')) {
+              setTimeout(() => URL.revokeObjectURL(nativeUrl), 1000);
+            }
+            return {
+              objectUrl: finalUrl,
+              finalMime: decoded.resizedUrl ? 'image/jpeg' : finalMime,
+              decoded,
+            };
           } catch {
             // Native HEIC unsupported (e.g. Chrome/Firefox desktop) -> lazy-load heic2any fallback
             if (!objectUrl && nativeUrl.startsWith('blob:')) {
@@ -951,7 +1026,15 @@ export async function processLocalFilesStreaming(
         }
 
         const decoded = await decodeResizedImageSource(finalBlob, objectUrl, MAX_CACHED_IMAGE_DIM);
-        return { objectUrl, finalMime, decoded };
+        const finalUrl = decoded.resizedUrl ?? objectUrl;
+        if (decoded.resizedUrl && objectUrl.startsWith('blob:')) {
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        }
+        return {
+          objectUrl: finalUrl,
+          finalMime: decoded.resizedUrl ? 'image/jpeg' : finalMime,
+          decoded,
+        };
       })();
 
       const [exif, { objectUrl, finalMime, decoded }] = await Promise.all([
@@ -1063,9 +1146,9 @@ export async function processLocalFilesStreaming(
     }
   };
 
-  // Phase 2: Hydrate photos (concurrency 6) and videos (concurrency 3 for iOS hardware decoders) simultaneously!
+  // Phase 2: Hydrate photos and videos concurrently with Safari-safe GPU concurrency limits
   await Promise.all([
-    runWithConcurrency(photoEntries, 6, hydratePhoto),
+    runWithConcurrency(photoEntries, safari ? 3 : 6, hydratePhoto),
     runWithConcurrency(videoEntries, 3, hydrateVideo),
   ]);
 
