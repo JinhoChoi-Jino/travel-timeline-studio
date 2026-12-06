@@ -19,6 +19,7 @@ import {
   type TimelineSettings,
 } from '../types/timeline';
 import { exportTimelineToMp4 } from '../services/mp4Encoder';
+import { ensurePlaybackAudioSession } from '../services/bgmEngine';
 import { uploadMp4ToGoogleDrive } from '../services/googleDrive';
 import { buildExportFileName } from '../utils/dateTime';
 
@@ -251,6 +252,7 @@ export function ExportModal({
                   src={resultUrl}
                   controls
                   playsInline
+                  onPlay={() => ensurePlaybackAudioSession()}
                   className="max-h-72 w-auto object-contain"
                 />
               </div>

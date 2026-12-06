@@ -454,17 +454,26 @@ export async function decodeUploadedAudioFile(file: File): Promise<AudioBuffer> 
   }
 }
 
+export interface RenderedPcmAudio {
+  sampleRate: number;
+  numberOfChannels: number;
+  length: number;
+  left: Float32Array;
+  right: Float32Array;
+}
+
 /**
- * Render exact-duration stereo 48kHz AudioBuffer for the exported MP4,
- * looping seamlessly and applying a smooth fade-out at the end.
+ * Render exact-duration stereo PCM audio for MP4 export using pure deterministic Float32
+ * looping, linear resampling, and smooth fade-in / fade-out.
+ * Avoids iOS Safari nested OfflineAudioContext bugs that can produce silent buffers.
  */
-export async function renderTimelineAudioBuffer(
+export async function renderTimelinePcmAudio(
   preset: BgmPresetId,
   durationSec: number,
   volume: number,
   customBuffer?: AudioBuffer,
   targetSampleRate = SAMPLE_RATE
-): Promise<AudioBuffer | null> {
+): Promise<RenderedPcmAudio | null> {
   if (preset === 'none' || durationSec <= 0 || volume <= 0.001) {
     return null;
   }
@@ -476,31 +485,96 @@ export async function renderTimelineAudioBuffer(
     sourceBuffer = await getPresetAudioBuffer(preset);
   }
 
-  if (!sourceBuffer) return null;
+  if (!sourceBuffer || sourceBuffer.length === 0) return null;
 
-  const totalFrames = Math.ceil(durationSec * targetSampleRate);
-  const offline = new OfflineAudioContext(2, totalFrames, targetSampleRate);
+  const srcRate = sourceBuffer.sampleRate;
+  const srcLen = sourceBuffer.length;
+  const srcL = sourceBuffer.getChannelData(0);
+  const srcR = sourceBuffer.numberOfChannels > 1 ? sourceBuffer.getChannelData(1) : srcL;
 
-  const src = offline.createBufferSource();
-  src.buffer = sourceBuffer;
-  src.loop = true;
+  const totalFrames = Math.max(1, Math.ceil(durationSec * targetSampleRate));
+  const left = new Float32Array(totalFrames);
+  const right = new Float32Array(totalFrames);
 
-  const gain = offline.createGain();
   const safeVol = Math.max(0, Math.min(1, volume));
-  gain.gain.setValueAtTime(0.001, 0);
-  gain.gain.linearRampToValueAtTime(safeVol, Math.min(0.35, durationSec * 0.15));
+  const fadeInSamples = Math.max(1, Math.floor(Math.min(0.3, durationSec * 0.12) * targetSampleRate));
+  const fadeOutSamples = Math.max(1, Math.floor(Math.min(1.0, durationSec * 0.22) * targetSampleRate));
+  const fadeOutStart = Math.max(0, totalFrames - fadeOutSamples);
+  const rateRatio = srcRate / targetSampleRate;
 
-  const fadeOutDuration = Math.min(1.1, durationSec * 0.25);
-  const fadeStart = Math.max(0.05, durationSec - fadeOutDuration);
-  gain.gain.setValueAtTime(safeVol, fadeStart);
-  gain.gain.linearRampToValueAtTime(0.0001, durationSec);
+  for (let i = 0; i < totalFrames; i++) {
+    // Seamless loop index in source buffer with linear interpolation
+    const srcPos = (i * rateRatio) % srcLen;
+    const idx0 = Math.floor(srcPos);
+    const idx1 = (idx0 + 1) % srcLen;
+    const frac = srcPos - idx0;
 
-  src.connect(gain);
-  gain.connect(offline.destination);
-  src.start(0);
-  src.stop(durationSec);
+    let l = srcL[idx0] + (srcL[idx1] - srcL[idx0]) * frac;
+    let r = srcR[idx0] + (srcR[idx1] - srcR[idx0]) * frac;
 
-  return offline.startRendering();
+    let env = safeVol;
+    if (i < fadeInSamples) {
+      env *= i / fadeInSamples;
+    } else if (i >= fadeOutStart) {
+      env *= Math.max(0, (totalFrames - i) / fadeOutSamples);
+    }
+
+    left[i] = Math.max(-1, Math.min(1, l * env));
+    right[i] = Math.max(-1, Math.min(1, r * env));
+  }
+
+  return {
+    sampleRate: targetSampleRate,
+    numberOfChannels: 2,
+    length: totalFrames,
+    left,
+    right,
+  };
+}
+
+/** Convert stereo Float32 PCM data to PCM 16-bit WAV Uint8Array */
+export function pcmAudioToWavBytes(pcm: RenderedPcmAudio): Uint8Array {
+  const numChannels = 2;
+  const sampleRate = pcm.sampleRate;
+  const numFrames = pcm.length;
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataSize = numFrames * blockAlign;
+
+  const out = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(out);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < numFrames; i++) {
+    const l = Math.max(-1, Math.min(1, pcm.left[i]));
+    view.setInt16(offset, l < 0 ? l * 0x8000 : l * 0x7fff, true);
+    offset += 2;
+    const r = Math.max(-1, Math.min(1, pcm.right[i]));
+    view.setInt16(offset, r < 0 ? r * 0x8000 : r * 0x7fff, true);
+    offset += 2;
+  }
+
+  return new Uint8Array(out);
 }
 
 /** Convert an AudioBuffer to PCM 16-bit WAV Uint8Array (for FFmpeg.wasm fallback) */

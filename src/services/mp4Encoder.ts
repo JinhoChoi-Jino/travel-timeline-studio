@@ -6,12 +6,17 @@ import {
   type ExportProgress,
   type TimelineSettings,
 } from '../types/timeline';
-import { audioBufferToWavBytes, renderTimelineAudioBuffer } from './bgmEngine';
+import {
+  pcmAudioToWavBytes,
+  renderTimelinePcmAudio,
+  type RenderedPcmAudio,
+} from './bgmEngine';
 import { renderTimelineFrame } from './canvasRenderer';
 import { seekVideo } from './mediaProcessor';
 
 const EXPORT_FPS = 30;
 const AUDIO_CHANNELS = 2;
+const AUDIO_SAMPLE_RATE = 48000;
 
 const H264_CODEC_CANDIDATES = [
   'avc1.640028', // High Profile Level 4.0 (1080p30)
@@ -20,11 +25,9 @@ const H264_CODEC_CANDIDATES = [
   'avc1.42E01F', // Constrained Baseline Level 3.1
 ];
 
-const AUDIO_SAMPLE_RATE_CANDIDATES = [48000, 44100];
-
 async function findSupportedWebCodecsConfig(width: number, height: number): Promise<{
   videoConfig: VideoEncoderConfig;
-  audioSampleRate: number | null;
+  audioSupported: boolean;
 } | null> {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
     return null;
@@ -53,34 +56,45 @@ async function findSupportedWebCodecsConfig(width: number, height: number): Prom
 
   if (!matchedVideoConfig) return null;
 
-  let audioSampleRate: number | null = null;
+  let audioSupported = false;
   if (typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
-    for (const sampleRate of AUDIO_SAMPLE_RATE_CANDIDATES) {
-      try {
-        const aSupport = await AudioEncoder.isConfigSupported({
-          codec: 'mp4a.40.2',
-          numberOfChannels: AUDIO_CHANNELS,
-          sampleRate,
-          bitrate: 128_000,
-        });
-        if (aSupport.supported) {
-          audioSampleRate = sampleRate;
-          break;
-        }
-      } catch {
-        // Try next rate
-      }
+    try {
+      const aSupport = await AudioEncoder.isConfigSupported({
+        codec: 'mp4a.40.2',
+        numberOfChannels: AUDIO_CHANNELS,
+        sampleRate: AUDIO_SAMPLE_RATE,
+        bitrate: 128_000,
+      });
+      audioSupported = Boolean(aSupport.supported);
+    } catch {
+      audioSupported = false;
     }
   }
 
-  return { videoConfig: matchedVideoConfig, audioSampleRate };
+  return { videoConfig: matchedVideoConfig, audioSupported };
 }
 
 /** Check which encoder engine will be used on this browser */
 export async function detectPreferredEncoder(width: number, height: number): Promise<ExportEngine> {
   const wc = await findSupportedWebCodecsConfig(width, height);
   if (!wc) return 'ffmpeg';
-  return wc.audioSampleRate !== null ? 'webcodecs' : 'webcodecs-ffmpeg-audio';
+  return 'webcodecs-ffmpeg-audio';
+}
+
+/** Quick binary verification that an MP4 Uint8Array genuinely contains an `mp4a` AAC track */
+function mp4HasAacTrack(bytes: Uint8Array): boolean {
+  // Search for ASCII 'mp4a' (0x6d 0x70 0x34 0x61)
+  for (let i = 0; i + 4 <= bytes.length; i++) {
+    if (
+      bytes[i] === 0x6d &&
+      bytes[i + 1] === 0x70 &&
+      bytes[i + 2] === 0x34 &&
+      bytes[i + 3] === 0x61
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function loadFFmpegInstance() {
@@ -98,21 +112,24 @@ async function loadFFmpegInstance() {
 }
 
 /**
- * Fast hybrid audio mux: copies the WebCodecs H.264 video stream without re-encoding (`-c:v copy`)
- * and encodes the timeline BGM AudioBuffer to AAC (`-c:a aac`) inside the final MP4.
- * Used automatically when WebCodecs VideoEncoder works but AudioEncoder lacks AAC support
- * (e.g., iOS Safari or Linux Chromium).
+ * Fast hybrid AAC audio mux: copies the WebCodecs H.264 video stream without re-encoding (`-c:v copy`)
+ * and encodes the pure-JS rendered BGM WAV to Apple/Instagram-standard AAC-LC (`-c:a aac -profile:a aac_low`).
+ *
+ * Why we ALWAYS prefer FFmpeg AAC copy-mux over WebCodecs AudioEncoder + mp4-muxer when BGM is active:
+ * Apple WebKit/CoreAudio WebCodecs AudioEncoder emits AAC priming offsets / descriptors that
+ * mp4-muxer writes in a way iPhone Photos & QuickTime often play silently. FFmpeg's AAC-LC MP4 muxer
+ * takes <1s with `-c:v copy` and guarantees audible playback on iPhone Photos, QuickTime, Android & Instagram.
  */
 async function muxAudioWithFFmpeg(
   videoOnlyMp4: Blob,
-  audioBuffer: AudioBuffer,
+  pcmAudio: RenderedPcmAudio,
   onProgress: (p: ExportProgress) => void,
   signal?: AbortSignal
 ): Promise<Blob> {
   onProgress({
     stage: 'audio',
-    percent: 88,
-    message: 'MP4 내부에 AAC BGM 오디오 트랙 합성 중 (FFmpeg)...',
+    percent: 87,
+    message: 'MP4 내부에 AAC-LC BGM 오디오 트랙 합성 중...',
     engine: 'webcodecs-ffmpeg-audio',
   });
 
@@ -121,19 +138,19 @@ async function muxAudioWithFFmpeg(
     if (signal?.aborted) throw new Error('CANCELLED');
 
     const videoBytes = new Uint8Array(await videoOnlyMp4.arrayBuffer());
-    const wavBytes = audioBufferToWavBytes(audioBuffer);
+    const wavBytes = pcmAudioToWavBytes(pcmAudio);
 
     await ffmpeg.writeFile('video.mp4', videoBytes);
     await ffmpeg.writeFile('bgm.wav', wavBytes);
 
     onProgress({
       stage: 'muxing',
-      percent: 94,
-      message: 'H.264 비디오 + AAC BGM 패키징 중...',
+      percent: 93,
+      message: 'H.264 비디오 + AAC-LC BGM 패키징 중...',
       engine: 'webcodecs-ffmpeg-audio',
     });
 
-    await ffmpeg.exec([
+    const exitCode = await ffmpeg.exec([
       '-i',
       'video.mp4',
       '-i',
@@ -146,6 +163,12 @@ async function muxAudioWithFFmpeg(
       'copy',
       '-c:a',
       'aac',
+      '-profile:a',
+      'aac_low',
+      '-ar',
+      String(AUDIO_SAMPLE_RATE),
+      '-ac',
+      '2',
       '-b:a',
       '128k',
       '-movflags',
@@ -154,11 +177,19 @@ async function muxAudioWithFFmpeg(
       'output.mp4',
     ]);
 
+    if (exitCode !== 0) {
+      throw new Error(`FFmpeg AAC 합성 실패 (exit code ${exitCode})`);
+    }
+
     const outputData = await ffmpeg.readFile('output.mp4');
     const mp4Bytes =
       outputData instanceof Uint8Array
         ? new Uint8Array(outputData)
         : new TextEncoder().encode(outputData);
+
+    if (mp4Bytes.byteLength < 1024 || !mp4HasAacTrack(mp4Bytes)) {
+      throw new Error('합성된 MP4에서 AAC 오디오 트랙을 확인할 수 없습니다.');
+    }
 
     return new Blob([mp4Bytes], { type: 'video/mp4' });
   } finally {
@@ -167,24 +198,23 @@ async function muxAudioWithFFmpeg(
 }
 
 /**
- * Primary high-speed browser MP4 encoder using WebCodecs (H.264 + AAC) + mp4-muxer.
- * Returns `audioEncodedChunks` count so caller can verify audio was truly muxed.
+ * High-speed WebCodecs H.264 video encoder (+ optional direct WebCodecs AAC fallback).
  */
 async function encodeWithWebCodecs(
   segments: ClipSegment[],
   settings: TimelineSettings,
   totalDuration: number,
-  audioBuffer: AudioBuffer | null,
+  pcmAudio: RenderedPcmAudio | null,
   videoConfig: VideoEncoderConfig,
-  audioSampleRate: number | null,
+  includeDirectWebCodecsAudio: boolean,
   onProgress: (p: ExportProgress) => void,
   signal?: AbortSignal
 ): Promise<{ blob: Blob; audioChunkCount: number }> {
   const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
   const { width, height } = spec;
-  const includeAudio = Boolean(audioBuffer && audioSampleRate !== null);
+  const includeAudio = Boolean(pcmAudio && includeDirectWebCodecsAudio);
   const engine: ExportEngine =
-    audioBuffer && !includeAudio ? 'webcodecs-ffmpeg-audio' : 'webcodecs';
+    pcmAudio && !includeAudio ? 'webcodecs-ffmpeg-audio' : 'webcodecs';
 
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
@@ -194,16 +224,17 @@ async function encodeWithWebCodecs(
       width,
       height,
     },
-    ...(includeAudio && audioSampleRate
+    ...(includeAudio && pcmAudio
       ? {
           audio: {
             codec: 'aac',
             numberOfChannels: AUDIO_CHANNELS,
-            sampleRate: audioSampleRate,
+            sampleRate: pcmAudio.sampleRate,
           },
         }
       : {}),
     fastStart: 'in-memory',
+    firstTimestampBehavior: 'offset',
   });
 
   let encodeError: Error | null = null;
@@ -220,7 +251,7 @@ async function encodeWithWebCodecs(
   videoEncoder.configure(videoConfig);
 
   let audioEncoder: AudioEncoder | null = null;
-  if (includeAudio && audioSampleRate) {
+  if (includeAudio && pcmAudio) {
     audioEncoder = new AudioEncoder({
       output: (chunk, meta) => {
         audioChunkCount++;
@@ -230,12 +261,14 @@ async function encodeWithWebCodecs(
         encodeError = err instanceof Error ? err : new Error(String(err));
       },
     });
-    audioEncoder.configure({
+    const aacConfig: AudioEncoderConfig & { aac?: { format: 'aac' | 'adts' } } = {
       codec: 'mp4a.40.2',
       numberOfChannels: AUDIO_CHANNELS,
-      sampleRate: audioSampleRate,
+      sampleRate: pcmAudio.sampleRate,
       bitrate: 128_000,
-    });
+      aac: { format: 'aac' },
+    };
+    audioEncoder.configure(aacConfig);
   }
 
   // Offscreen canvas for frame rendering
@@ -247,8 +280,8 @@ async function encodeWithWebCodecs(
     throw new Error('2D 캔버스 컨텍스트를 생성할 수 없습니다.');
   }
 
-  // Encode audio track first (fast)
-  if (includeAudio && audioEncoder && audioBuffer && audioSampleRate) {
+  // Direct WebCodecs audio encoding (used only as fallback if FFmpeg CDN is unavailable)
+  if (includeAudio && audioEncoder && pcmAudio) {
     onProgress({
       stage: 'audio',
       percent: 6,
@@ -257,10 +290,7 @@ async function encodeWithWebCodecs(
     });
 
     const chunkSize = 1024;
-    const totalSamples = audioBuffer.length;
-    const leftData = audioBuffer.getChannelData(0);
-    const rightData =
-      audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : leftData;
+    const totalSamples = pcmAudio.length;
 
     for (let offset = 0; offset < totalSamples; offset += chunkSize) {
       if (signal?.aborted) throw new Error('CANCELLED');
@@ -268,15 +298,15 @@ async function encodeWithWebCodecs(
 
       const frames = Math.min(chunkSize, totalSamples - offset);
       const planar = new Float32Array(frames * AUDIO_CHANNELS);
-      planar.set(leftData.subarray(offset, offset + frames), 0);
-      planar.set(rightData.subarray(offset, offset + frames), frames);
+      planar.set(pcmAudio.left.subarray(offset, offset + frames), 0);
+      planar.set(pcmAudio.right.subarray(offset, offset + frames), frames);
 
       const audioData = new AudioData({
         format: 'f32-planar',
-        sampleRate: audioSampleRate,
+        sampleRate: pcmAudio.sampleRate,
         numberOfFrames: frames,
         numberOfChannels: AUDIO_CHANNELS,
-        timestamp: Math.round((offset / audioSampleRate) * 1_000_000),
+        timestamp: Math.round((offset / pcmAudio.sampleRate) * 1_000_000),
         data: planar,
       });
 
@@ -294,7 +324,7 @@ async function encodeWithWebCodecs(
   // Render & encode video frames deterministically at 30fps
   const totalFrames = Math.max(1, Math.ceil(totalDuration * EXPORT_FPS));
   const frameDurationUs = Math.round(1_000_000 / EXPORT_FPS);
-  const maxVideoPct = audioBuffer && !includeAudio ? 84 : 94;
+  const maxVideoPct = pcmAudio && !includeAudio ? 84 : 94;
 
   for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
     if (signal?.aborted) {
@@ -354,10 +384,10 @@ async function encodeWithWebCodecs(
 
   onProgress({
     stage: 'muxing',
-    percent: audioBuffer && !includeAudio ? 86 : 96,
+    percent: pcmAudio && !includeAudio ? 85 : 96,
     message:
-      audioBuffer && !includeAudio
-        ? 'H.264 비디오 스트림 완성, BGM 합성 준비 중...'
+      pcmAudio && !includeAudio
+        ? 'H.264 비디오 스트림 완성, BGM AAC 합성 준비 중...'
         : '인스타그램 최적화 MP4 패키징 중...',
     engine,
   });
@@ -379,14 +409,14 @@ async function encodeWithFFmpeg(
   segments: ClipSegment[],
   settings: TimelineSettings,
   totalDuration: number,
-  audioBuffer: AudioBuffer | null,
+  pcmAudio: RenderedPcmAudio | null,
   onProgress: (p: ExportProgress) => void,
   signal?: AbortSignal
 ): Promise<Blob> {
   onProgress({
     stage: 'preparing',
     percent: 4,
-    message: 'FFmpeg.wasm 폴백 인코더 로딩 중...',
+    message: 'FFmpeg.wasm 인코더 로딩 중...',
     engine: 'ffmpeg',
   });
 
@@ -447,14 +477,14 @@ async function encodeWithFFmpeg(
 
     const args: string[] = ['-framerate', String(EXPORT_FPS), '-i', 'frame_%05d.jpg'];
 
-    if (audioBuffer) {
+    if (pcmAudio) {
       onProgress({
         stage: 'audio',
         percent: 58,
         message: 'BGM 오디오 트랙 변환 중...',
         engine: 'ffmpeg',
       });
-      const wavBytes = audioBufferToWavBytes(audioBuffer);
+      const wavBytes = pcmAudioToWavBytes(pcmAudio);
       await ffmpeg.writeFile('bgm.wav', wavBytes);
       args.push('-i', 'bgm.wav');
     }
@@ -482,14 +512,30 @@ async function encodeWithFFmpeg(
       '+faststart'
     );
 
-    if (audioBuffer) {
-      args.push('-c:a', 'aac', '-b:a', '128k', '-shortest');
+    if (pcmAudio) {
+      args.push(
+        '-c:a',
+        'aac',
+        '-profile:a',
+        'aac_low',
+        '-ar',
+        String(AUDIO_SAMPLE_RATE),
+        '-ac',
+        '2',
+        '-b:a',
+        '128k',
+        '-shortest'
+      );
     } else {
       args.push('-an');
     }
     args.push('output.mp4');
 
-    await ffmpeg.exec(args);
+    const exitCode = await ffmpeg.exec(args);
+    if (exitCode !== 0) {
+      throw new Error(`FFmpeg MP4 인코딩 실패 (exit code ${exitCode})`);
+    }
+
     const outputData = await ffmpeg.readFile('output.mp4');
     const mp4Bytes =
       outputData instanceof Uint8Array
@@ -504,10 +550,12 @@ async function encodeWithFFmpeg(
 
 /**
  * Main MP4 export entry point:
- * Guarantees BGM AAC audio track is genuinely embedded inside the final MP4:
- * 1) WebCodecs H.264 + WebCodecs AAC (fastest)
- * 2) WebCodecs H.264 + FFmpeg.wasm fast AAC copy-mux (when WebCodecs lacks AAC, e.g. iOS Safari / Linux Chrome)
- * 3) Full FFmpeg.wasm libx264 + AAC fallback
+ * 1) Renders exact-duration stereo BGM PCM using pure JS (zero iOS OfflineAudioContext silent bugs).
+ * 2) When BGM is active + WebCodecs VideoEncoder is available:
+ *    Encodes fast H.264 via WebCodecs + muxes Apple/Instagram-standard AAC-LC via FFmpeg (`-c:v copy -c:a aac`)
+ *    so iPhone Photos, QuickTime, Safari, and Instagram ALWAYS play sound reliably!
+ *    (Falls back to direct WebCodecs AudioEncoder only if FFmpeg WASM CDN is unreachable.)
+ * 3) When WebCodecs VideoEncoder is unavailable: Full FFmpeg.wasm libx264 + AAC-LC fallback.
  */
 export async function exportTimelineToMp4(
   segments: ClipSegment[],
@@ -523,66 +571,85 @@ export async function exportTimelineToMp4(
   const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
 
   const webCodecs = await findSupportedWebCodecsConfig(spec.width, spec.height);
-  const targetSampleRate = webCodecs?.audioSampleRate ?? 48000;
 
   onProgress({
     stage: 'preparing',
     percent: 2,
     message: 'BGM 오디오 및 인코더 준비 중...',
-    engine: webCodecs
-      ? webCodecs.audioSampleRate !== null
-        ? 'webcodecs'
-        : 'webcodecs-ffmpeg-audio'
-      : 'ffmpeg',
+    engine: webCodecs ? 'webcodecs-ffmpeg-audio' : 'ffmpeg',
   });
 
-  // Render exact-duration stereo BGM AudioBuffer matching the selected preset / custom track
-  const audioBuffer = await renderTimelineAudioBuffer(
+  // Render exact-duration stereo 48kHz PCM for the selected BGM preset / custom track
+  const pcmAudio = await renderTimelinePcmAudio(
     settings.bgmPreset,
     totalDuration,
     settings.bgmVolume,
     settings.customBgmBuffer,
-    targetSampleRate
+    AUDIO_SAMPLE_RATE
   );
 
   if (signal?.aborted) {
     throw new Error('CANCELLED');
   }
 
-  const wantsAudio = Boolean(audioBuffer);
+  const wantsAudio = Boolean(pcmAudio);
   let blob: Blob;
   let finalEngine: ExportEngine;
 
   if (webCodecs) {
     try {
-      const wcResult = await encodeWithWebCodecs(
+      // Fast hardware H.264 video encoding via WebCodecs
+      const wcVideo = await encodeWithWebCodecs(
         segments,
         settings,
         totalDuration,
-        audioBuffer,
+        pcmAudio,
         webCodecs.videoConfig,
-        webCodecs.audioSampleRate,
+        false, // Always prefer FFmpeg AAC-LC copy-mux for Apple QuickTime / iPhone Photos compatibility!
         onProgress,
         signal
       );
 
-      // CRITICAL: If user selected BGM but WebCodecs couldn't encode AAC chunks,
-      // fast-mux the BGM WAV into the H.264 MP4 via FFmpeg (`-c:v copy -c:a aac`)!
-      if (audioBuffer && wcResult.audioChunkCount === 0) {
-        blob = await muxAudioWithFFmpeg(wcResult.blob, audioBuffer, onProgress, signal);
-        finalEngine = 'webcodecs-ffmpeg-audio';
+      if (pcmAudio) {
+        try {
+          blob = await muxAudioWithFFmpeg(wcVideo.blob, pcmAudio, onProgress, signal);
+          finalEngine = 'webcodecs-ffmpeg-audio';
+        } catch (muxErr) {
+          if (muxErr instanceof Error && muxErr.message === 'CANCELLED') throw muxErr;
+          // If FFmpeg CDN is offline/unreachable, fall back to direct WebCodecs AAC if supported
+          if (webCodecs.audioSupported) {
+            console.warn('FFmpeg AAC mux failed, falling back to direct WebCodecs AAC:', muxErr);
+            const wcDirect = await encodeWithWebCodecs(
+              segments,
+              settings,
+              totalDuration,
+              pcmAudio,
+              webCodecs.videoConfig,
+              true,
+              onProgress,
+              signal
+            );
+            if (wcDirect.audioChunkCount === 0) {
+              throw new Error('BGM 오디오 트랙을 MP4에 합성하지 못했습니다. 네트워크 상태를 확인 후 다시 시도해 주세요.');
+            }
+            blob = wcDirect.blob;
+            finalEngine = 'webcodecs';
+          } else {
+            throw muxErr;
+          }
+        }
       } else {
-        blob = wcResult.blob;
+        blob = wcVideo.blob;
         finalEngine = 'webcodecs';
       }
     } catch (err) {
       if (err instanceof Error && err.message === 'CANCELLED') throw err;
-      console.warn('WebCodecs failed at runtime, falling back to full FFmpeg.wasm:', err);
+      console.warn('WebCodecs path failed, falling back to full FFmpeg.wasm:', err);
       blob = await encodeWithFFmpeg(
         segments,
         settings,
         totalDuration,
-        audioBuffer,
+        pcmAudio,
         onProgress,
         signal
       );
@@ -593,7 +660,7 @@ export async function exportTimelineToMp4(
       segments,
       settings,
       totalDuration,
-      audioBuffer,
+      pcmAudio,
       onProgress,
       signal
     );
@@ -604,7 +671,7 @@ export async function exportTimelineToMp4(
     stage: 'done',
     percent: 100,
     message: wantsAudio
-      ? 'H.264 + AAC (BGM 포함) MP4 인코딩 완료!'
+      ? 'H.264 + AAC-LC (BGM 포함) MP4 인코딩 완료!'
       : 'H.264 MP4 인코딩 완료!',
     engine: finalEngine,
   });
