@@ -88,11 +88,30 @@ export function App() {
 
   const hasVideoClips = useMemo(() => clips.some((c) => c.kind === 'video'), [clips]);
 
-  // Append newly imported clips, auto-sort chronologically, and auto-play preview immediately
+  // Append newly imported clips, auto-sort chronologically, propagate nearby GPS locations (±2h), and auto-play
   const ingestClips = useCallback(
     (newClips: MediaClip[], sourceLabel: string) => {
       if (newClips.length === 0) return;
-      setClips((prev) => sortClipsChronologically([...prev, ...newClips]));
+      setClips((prev) => {
+        const merged = sortClipsChronologically([...prev, ...newClips]);
+        const withLoc = merged.filter((c) => c.location.trim().length > 0 && c.capturedAt !== null);
+        if (withLoc.length === 0) return merged;
+
+        const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+        return merged.map((clip) => {
+          if (clip.location.trim().length > 0 || clip.capturedAt === null) return clip;
+          let closest: MediaClip | null = null;
+          let minDiff = TWO_HOURS_MS;
+          for (const donor of withLoc) {
+            const diff = Math.abs((donor.capturedAt as number) - clip.capturedAt);
+            if (diff <= minDiff) {
+              minDiff = diff;
+              closest = donor;
+            }
+          }
+          return closest ? { ...clip, location: closest.location } : clip;
+        });
+      });
       setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
       setIsPlaying(true);
       setInspectorTab('clips');
@@ -297,6 +316,77 @@ export function App() {
     );
   }, []);
 
+  const handleBulkFillLocations = useCallback(
+    (locationText: string, onlyEmpty: boolean) => {
+      const trimmed = locationText.trim();
+      if (!trimmed) return;
+      setClips((prev) =>
+        prev.map((c) => {
+          if (onlyEmpty && c.location.trim().length > 0) return c;
+          return { ...c, location: trimmed };
+        })
+      );
+      showToast(
+        'success',
+        onlyEmpty
+          ? `지명이 비어있는 컷에 '${trimmed}'을 일괄 적용했습니다.`
+          : `전체 컷의 지명을 '${trimmed}'으로 변경했습니다.`
+      );
+    },
+    [showToast]
+  );
+
+  const handleReplaceClipWithVideo = useCallback(
+    async (clipId: string, file: File) => {
+      setBusyMessage(`동영상 교체 및 분석 중: ${file.name}`);
+      try {
+        const { clips: processed, failedFiles } = await processLocalFiles([file], (status) =>
+          setBusyMessage(status)
+        );
+        if (processed.length === 0) {
+          showToast(
+            'error',
+            failedFiles[0]
+              ? `동영상 교체 실패 (${failedFiles[0].name}): ${failedFiles[0].reason}`
+              : '선택한 파일을 동영상으로 불러올 수 없습니다.'
+          );
+          return;
+        }
+        const replacement = processed[0];
+        setClips((prev) =>
+          prev.map((existing) => {
+            if (existing.id !== clipId) return existing;
+            disposeClipMedia(existing);
+            return {
+              ...replacement,
+              id: existing.id,
+              capturedAt: existing.capturedAt ?? replacement.capturedAt,
+              isTimeUnknown:
+                existing.capturedAt !== null ? false : replacement.isTimeUnknown,
+              location: existing.location.trim() || replacement.location,
+              isCorsVideoFallback: false,
+            };
+          })
+        );
+        setIsPlaying(true);
+        showToast(
+          'success',
+          replacement.isAutoHighlight
+            ? `'${file.name}' 동영상(하이라이트 3초 자동 추출)으로 교체되었습니다.`
+            : `'${file.name}' 동영상으로 교체되었습니다.`
+        );
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : '동영상 교체 중 오류가 발생했습니다.'
+        );
+      } finally {
+        setBusyMessage(null);
+      }
+    },
+    [showToast]
+  );
+
   const handleUpdateClipStart = useCallback((clipId: string, newStartSec: number) => {
     setClips((prev) =>
       prev.map((c) => (c.id === clipId ? { ...c, clipStartTime: newStartSec } : c))
@@ -482,7 +572,9 @@ export function App() {
                 onSelectClip={handleSelectClip}
                 onUpdateTimestamp={handleUpdateTimestamp}
                 onUpdateLocation={handleUpdateLocation}
+                onBulkFillLocations={handleBulkFillLocations}
                 onUpdateClipStart={handleUpdateClipStart}
+                onReplaceClipWithVideo={handleReplaceClipWithVideo}
                 onReorderClips={handleReorderClips}
                 onDeleteClip={handleDeleteClip}
                 onAutoSortChronological={handleAutoSort}

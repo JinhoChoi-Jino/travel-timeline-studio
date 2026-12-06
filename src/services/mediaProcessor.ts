@@ -43,14 +43,16 @@ function getHiddenVideoHost(): HTMLDivElement {
   }
   const div = document.createElement('div');
   div.setAttribute('aria-hidden', 'true');
+  // Keep inside viewport bounds (not -9999px) so iOS Safari WebKit never suspends hardware video decoding
   div.style.position = 'fixed';
-  div.style.left = '-9999px';
-  div.style.top = '-9999px';
-  div.style.width = '1px';
-  div.style.height = '1px';
+  div.style.right = '0px';
+  div.style.bottom = '0px';
+  div.style.width = '2px';
+  div.style.height = '2px';
   div.style.overflow = 'hidden';
-  div.style.opacity = '0.001';
+  div.style.opacity = '0.02';
   div.style.pointerEvents = 'none';
+  div.style.zIndex = '-1';
   document.body.appendChild(div);
   hiddenVideoHost = div;
   return div;
@@ -85,7 +87,7 @@ export function isHeicFile(file: File): boolean {
 export function isVideoFile(file: File): boolean {
   return (
     file.type.startsWith('video/') ||
-    file.type === 'application/octet-stream' && VIDEO_EXT_REGEX.test(file.name) ||
+    (file.type === 'application/octet-stream' && VIDEO_EXT_REGEX.test(file.name)) ||
     VIDEO_EXT_REGEX.test(file.name)
   );
 }
@@ -140,7 +142,34 @@ export async function extractExifFromBlob(blob: Blob): Promise<ExifExtractResult
       longitude = gps.longitude;
     }
   } catch {
-    // Ignore GPS parse failure
+    // Fallback below
+  }
+
+  // Fallback for mobile browsers that preserve numeric GPS arrays without Ref tags
+  if (latitude === undefined || longitude === undefined) {
+    try {
+      const rawGps = await exifr.parse(blob, {
+        pick: ['GPSLatitude', 'GPSLongitude', 'GPSLatitudeRef', 'GPSLongitudeRef'],
+      });
+      const toDeg = (val: unknown, ref?: unknown): number | undefined => {
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (Array.isArray(val) && val.length >= 2) {
+          const deg = Number(val[0]) + Number(val[1]) / 60 + (Number(val[2]) || 0) / 3600;
+          if (!Number.isFinite(deg)) return undefined;
+          const sign = ref === 'S' || ref === 'W' ? -1 : 1;
+          return deg * sign;
+        }
+        return undefined;
+      };
+      const lat = toDeg(rawGps?.GPSLatitude, rawGps?.GPSLatitudeRef);
+      const lng = toDeg(rawGps?.GPSLongitude, rawGps?.GPSLongitudeRef);
+      if (lat !== undefined && lng !== undefined && (lat !== 0 || lng !== 0)) {
+        latitude = lat;
+        longitude = lng;
+      }
+    } catch {
+      // Ignore fallback error
+    }
   }
 
   return { capturedAt, latitude, longitude };

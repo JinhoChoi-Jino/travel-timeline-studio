@@ -166,6 +166,29 @@ export function PreviewStage({
     }
   }, [segments]);
 
+  // Unlock all video clips inside a user gesture so iOS Safari allows smooth playback when playhead enters a video cut
+  const unlockClipVideos = useCallback(() => {
+    for (const seg of segments) {
+      if (seg.clip.kind === 'video' && seg.clip.element instanceof HTMLVideoElement) {
+        const vid = seg.clip.element;
+        vid.muted = true;
+        vid.playsInline = true;
+        if (vid.paused) {
+          const p = vid.play();
+          if (p && typeof p.then === 'function') {
+            p.then(() => {
+              // Pause inactive clips after unlocking
+              const t = currentTimeRef.current;
+              if (t < seg.startTime || t >= seg.endTime) {
+                vid.pause();
+              }
+            }).catch(() => {});
+          }
+        }
+      }
+    }
+  }, [segments]);
+
   // Draw a single frame at currentTimeRef
   const drawAt = useCallback(
     (timeSec: number, playingVideos: boolean) => {
@@ -181,18 +204,37 @@ export function PreviewStage({
           const isActive = timeSec >= seg.startTime && timeSec < seg.endTime;
           if (isActive) {
             const startOffset = seg.clip.clipStartTime ?? 0;
-            const targetT = startOffset + Math.max(0, timeSec - seg.startTime);
-            if (Math.abs(vid.currentTime - targetT) > 0.25) {
-              try {
-                vid.currentTime = Math.min(targetT, Math.max((vid.duration || 0.1) - 0.05, 0));
-              } catch {
-                // Ignore seek error while loading
+            const maxT = Math.max((vid.duration || 0.1) - 0.05, 0);
+            const targetT = Math.min(startOffset + Math.max(0, timeSec - seg.startTime), maxT);
+
+            if (playingVideos) {
+              if (vid.paused) {
+                // Attempt native playback first
+                vid.play().catch(() => {});
+                // Fallback frame stepping if autoplay is still suspended (never freeze on frame 0!)
+                if (!vid.seeking && Math.abs(vid.currentTime - targetT) > 0.06) {
+                  try {
+                    vid.currentTime = targetT;
+                  } catch {
+                    // Ignore seek error while loading
+                  }
+                }
+              } else if (!vid.seeking && Math.abs(vid.currentTime - targetT) > 0.28) {
+                try {
+                  vid.currentTime = targetT;
+                } catch {
+                  // Ignore seek error
+                }
               }
-            }
-            if (playingVideos && vid.paused) {
-              vid.play().catch(() => {});
-            } else if (!playingVideos && !vid.paused) {
-              vid.pause();
+            } else {
+              if (!vid.paused) vid.pause();
+              if (!vid.seeking && Math.abs(vid.currentTime - targetT) > 0.05) {
+                try {
+                  vid.currentTime = targetT;
+                } catch {
+                  // Ignore seek error
+                }
+              }
             }
           } else if (!vid.paused) {
             vid.pause();
@@ -294,7 +336,15 @@ export function PreviewStage({
     }
   };
 
+  const handleTogglePlay = () => {
+    if (!isPlaying) {
+      unlockClipVideos();
+    }
+    onTogglePlay();
+  };
+
   const handleRestart = () => {
+    unlockClipVideos();
     handleScrub(0);
     if (!isPlaying) {
       onPlayingChange(true);
@@ -374,7 +424,7 @@ export function PreviewStage({
       {/* Main Responsive Canvas Viewport */}
       <div className="flex-1 min-h-0 flex items-center justify-center relative py-1">
         <div
-          onClick={onTogglePlay}
+          onClick={handleTogglePlay}
           className="relative group cursor-pointer rounded-2xl overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-white/[0.12] bg-black transition-all duration-300 flex items-center justify-center"
           style={{
             aspectRatio: `${spec.width} / ${spec.height}`,
@@ -447,7 +497,7 @@ export function PreviewStage({
             <button
               id="transport-play-btn"
               type="button"
-              onClick={onTogglePlay}
+              onClick={handleTogglePlay}
               className="w-8 h-8 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 flex items-center justify-center transition-colors cursor-pointer"
               aria-label={isPlaying ? '일시정지' : '재생'}
             >

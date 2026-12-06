@@ -56,6 +56,8 @@ export interface MediaClip {
   clipStartTime?: number;
   /** True when a 3-second highlight was automatically extracted from a longer video */
   isAutoHighlight?: boolean;
+  /** True when a Google Photos video fell back to a high-res still frame due to Google's CORS redirect block */
+  isCorsVideoFallback?: boolean;
   /** Capture timestamp in epoch milliseconds. Null/undefined if unknown, fallback used for sorting */
   capturedAt: number | null;
   /** True when original EXIF/metadata lacked a capture timestamp */
