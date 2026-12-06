@@ -54,6 +54,7 @@ export function App() {
   const [clips, setClips] = useState<MediaClip[]>([]);
   const [settings, setSettings] = useState<TimelineSettings>({
     aspectRatio: '9:16',
+    exportQuality: '720p',
     cutDuration: 1.5,
     videoDurationMode: 'match-cut',
     transitionStyle: 'countup',
@@ -660,6 +661,7 @@ export function App() {
         auth={auth}
         onClose={() => setIsExportOpen(false)}
         onEnsureGoogleToken={ensureGoogleToken}
+        onChangeExportQuality={(exportQuality) => handleUpdateSettings({ exportQuality })}
       />
 
       {/* Google OAuth & Cloudflare CORS Proxy Config Modal */}

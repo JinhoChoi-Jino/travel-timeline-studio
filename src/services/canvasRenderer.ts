@@ -388,7 +388,8 @@ export function renderTimelineFrame(
   timeSec: number
 ): ClipSegment | null {
   const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
-  const { width, height } = spec;
+  const width = ctx.canvas.width || spec.width;
+  const height = ctx.canvas.height || spec.height;
 
   ctx.save();
   ctx.fillStyle = '#09090b';

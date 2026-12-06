@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import {
   ASPECT_RATIO_SPECS,
+  getExportSpec,
   type AspectRatio,
   type ClipSegment,
   type TimelineSettings,
@@ -67,7 +68,7 @@ export function PreviewStage({
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
-  const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
+  const exportSpec = getExportSpec(settings.aspectRatio, settings.exportQuality);
 
   const stopLiveAudio = useCallback(() => {
     audioReqIdRef.current += 1;
@@ -533,7 +534,7 @@ export function PreviewStage({
           onClick={handleTogglePlay}
           className="relative group cursor-pointer rounded-2xl overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-white/[0.12] bg-black transition-all duration-300 flex items-center justify-center"
           style={{
-            aspectRatio: `${spec.width} / ${spec.height}`,
+            aspectRatio: `${exportSpec.width} / ${exportSpec.height}`,
             maxHeight: '100%',
             maxWidth: '100%',
             height: settings.aspectRatio === '9:16' ? '100%' : settings.aspectRatio === '1:1' ? 'min(100%, 560px)' : 'auto',
@@ -542,8 +543,8 @@ export function PreviewStage({
         >
           <canvas
             ref={canvasRef}
-            width={spec.width}
-            height={spec.height}
+            width={exportSpec.width}
+            height={exportSpec.height}
             className="w-full h-full object-contain block"
           />
 
@@ -558,7 +559,7 @@ export function PreviewStage({
 
           {/* Resolution corner tag on hover */}
           <div className="absolute top-3 left-3 px-2 py-0.5 rounded-md bg-black/55 backdrop-blur-sm border border-white/10 text-[10px] font-mono text-zinc-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-            {spec.width} × {spec.height} · 30fps
+            {exportSpec.width} × {exportSpec.height} · {exportSpec.fps}fps · {exportSpec.label}
           </div>
         </div>
       </div>

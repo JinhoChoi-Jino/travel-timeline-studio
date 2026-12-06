@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import {
   Clock,
   Film,
+  Gauge,
   Maximize2,
   Music,
   Sparkles,
@@ -11,9 +12,11 @@ import {
 } from 'lucide-react';
 import {
   ASPECT_RATIO_SPECS,
+  getExportSpec,
   type AspectRatio,
   type BgmPresetId,
   type CutDuration,
+  type ExportQuality,
   type TimelineSettings,
   type TransitionStyle,
   type VideoDurationMode,
@@ -37,6 +40,8 @@ export function StyleAudioPanel({
   onUploadCustomBgm,
 }: StyleAudioPanelProps) {
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const spec720 = getExportSpec(settings.aspectRatio, '720p');
+  const spec1080 = getExportSpec(settings.aspectRatio, '1080p');
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-6">
@@ -49,6 +54,7 @@ export function StyleAudioPanel({
         <div className="grid grid-cols-3 gap-2">
           {RATIOS.map((ratio) => {
             const spec = ASPECT_RATIO_SPECS[ratio];
+            const exportSpec = getExportSpec(ratio, settings.exportQuality);
             const active = settings.aspectRatio === ratio;
             return (
               <button
@@ -67,8 +73,75 @@ export function StyleAudioPanel({
                   {spec.sublabel}
                 </div>
                 <div className={`text-[9px] font-mono mt-1 ${active ? 'text-zinc-500' : 'text-zinc-600'}`}>
-                  {spec.width}×{spec.height}
+                  {exportSpec.width}×{exportSpec.height}
                 </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 1.5 Export Quality & Frame Rate */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+            <Gauge className="w-3.5 h-3.5 text-emerald-400" />
+            <span>출력 화질 · 용량</span>
+          </div>
+          <span className="text-[10px] font-mono text-zinc-500">24fps 시네마</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              {
+                id: '720p',
+                title: '720p 경량',
+                badge: '추천',
+                meta: `${spec720.width}×${spec720.height} · 24fps`,
+                desc: '빠른 인코딩 · 가벼운 용량',
+              },
+              {
+                id: '1080p',
+                title: '1080p 고화질',
+                badge: 'HD',
+                meta: `${spec1080.width}×${spec1080.height} · 24fps`,
+                desc: 'Full HD 선명한 화질',
+              },
+            ] as Array<{
+              id: ExportQuality;
+              title: string;
+              badge: string;
+              meta: string;
+              desc: string;
+            }>
+          ).map((opt) => {
+            const active = settings.exportQuality === opt.id;
+            return (
+              <button
+                key={opt.id}
+                id={`panel-quality-${opt.id}`}
+                type="button"
+                onClick={() => onUpdateSettings({ exportQuality: opt.id })}
+                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  active
+                    ? 'bg-emerald-500/[0.12] border-emerald-400/50 text-zinc-100'
+                    : 'bg-zinc-900/70 border-white/[0.08] text-zinc-300 hover:border-white/[0.16]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-semibold">{opt.title}</span>
+                  <span
+                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-md ${
+                      active
+                        ? 'bg-emerald-400 text-zinc-950'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {opt.badge}
+                  </span>
+                </div>
+                <div className="text-[10px] font-mono text-zinc-400 mt-1">{opt.meta}</div>
+                <div className="text-[10px] text-zinc-500 mt-0.5">{opt.desc}</div>
               </button>
             );
           })}

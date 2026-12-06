@@ -2,6 +2,7 @@ export type MediaKind = 'photo' | 'video';
 export type MediaSource = 'local' | 'google-photos';
 
 export type AspectRatio = '9:16' | '1:1' | '16:9';
+export type ExportQuality = '720p' | '1080p';
 export type TransitionStyle = 'fade' | 'countup';
 export type CutDuration = 1.5 | 3 | 5;
 export type VideoDurationMode = 'match-cut' | 'original';
@@ -40,6 +41,35 @@ export const ASPECT_RATIO_SPECS: Record<AspectRatio, AspectRatioSpec> = {
   },
 };
 
+export interface ExportSpec {
+  width: number;
+  height: number;
+  bitrate: number;
+  fps: number;
+  label: string;
+}
+
+export function getExportSpec(aspectRatio: AspectRatio, quality: ExportQuality): ExportSpec {
+  if (quality === '720p') {
+    if (aspectRatio === '9:16') {
+      return { width: 720, height: 1280, bitrate: 2_500_000, fps: 24, label: '720p 경량' };
+    }
+    if (aspectRatio === '1:1') {
+      return { width: 720, height: 720, bitrate: 2_200_000, fps: 24, label: '720p 경량' };
+    }
+    return { width: 1280, height: 720, bitrate: 2_500_000, fps: 24, label: '720p 경량' };
+  }
+
+  // 1080p high quality
+  if (aspectRatio === '9:16') {
+    return { width: 1080, height: 1920, bitrate: 4_000_000, fps: 24, label: '1080p 고화질' };
+  }
+  if (aspectRatio === '1:1') {
+    return { width: 1080, height: 1080, bitrate: 3_500_000, fps: 24, label: '1080p 고화질' };
+  }
+  return { width: 1920, height: 1080, bitrate: 4_000_000, fps: 24, label: '1080p 고화질' };
+}
+
 export interface MediaClip {
   id: string;
   kind: MediaKind;
@@ -75,6 +105,7 @@ export interface MediaClip {
 
 export interface TimelineSettings {
   aspectRatio: AspectRatio;
+  exportQuality: ExportQuality;
   cutDuration: CutDuration;
   videoDurationMode: VideoDurationMode;
   transitionStyle: TransitionStyle;

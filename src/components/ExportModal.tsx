@@ -10,11 +10,12 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ASPECT_RATIO_SPECS,
+  getExportSpec,
   type ClipSegment,
   type DriveUploadResult,
   type ExportEngine,
   type ExportProgress,
+  type ExportQuality,
   type GoogleAuthState,
   type TimelineSettings,
 } from '../types/timeline';
@@ -30,6 +31,7 @@ interface ExportModalProps {
   auth: GoogleAuthState;
   onClose: () => void;
   onEnsureGoogleToken: () => Promise<string>;
+  onChangeExportQuality: (quality: ExportQuality) => void;
 }
 
 export function ExportModal({
@@ -39,6 +41,7 @@ export function ExportModal({
   auth,
   onClose,
   onEnsureGoogleToken,
+  onChangeExportQuality,
 }: ExportModalProps) {
   const abortRef = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<ExportProgress>({
@@ -60,7 +63,7 @@ export function ExportModal({
   const [driveError, setDriveError] = useState<string | null>(null);
 
   const fileName = buildExportFileName(segments.map((s) => s.clip));
-  const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
+  const exportSpec = getExportSpec(settings.aspectRatio, settings.exportQuality);
 
   const startEncoding = async () => {
     abortRef.current?.abort();
@@ -79,7 +82,7 @@ export function ExportModal({
     setProgress({
       stage: 'preparing',
       percent: 1,
-      message: '인코딩 엔진 초기화 중...',
+      message: `${exportSpec.label} (${exportSpec.width}×${exportSpec.height} · ${exportSpec.fps}fps) 인코딩 준비 중...`,
       engine: 'webcodecs',
     });
 
@@ -113,7 +116,7 @@ export function ExportModal({
       abortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+  }, [isOpen, settings.exportQuality]);
 
   useEffect(() => {
     return () => {
@@ -170,21 +173,53 @@ export function ExportModal({
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-lg studio-surface rounded-2xl overflow-hidden shadow-2xl border border-white/[0.1]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
-          <div>
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-zinc-100">인스타그램 최적화 MP4 내보내기</h2>
-            <p className="text-[11px] font-mono text-zinc-500 mt-0.5">
-              {fileName} · {spec.width}×{spec.height} · H.264 + AAC
+            <p className="text-[11px] font-mono text-zinc-500 mt-0.5 truncate">
+              {fileName} · {exportSpec.width}×{exportSpec.height} · {exportSpec.fps}fps · H.264 + AAC
             </p>
           </div>
-          <button
-            id="export-close-btn"
-            type="button"
-            onClick={handleClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <div
+              className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-white/[0.08]"
+              role="group"
+              aria-label="내보내기 화질 전환"
+            >
+              {(
+                [
+                  { id: '720p', label: '720p 경량' },
+                  { id: '1080p', label: '1080p HD' },
+                ] as Array<{ id: ExportQuality; label: string }>
+              ).map((q) => {
+                const active = settings.exportQuality === q.id;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => {
+                      if (!active) onChangeExportQuality(q.id);
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-emerald-400 text-zinc-950'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {q.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              id="export-close-btn"
+              type="button"
+              onClick={handleClose}
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
