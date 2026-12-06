@@ -97,7 +97,13 @@ export function App() {
       setIsPlaying(true);
       setInspectorTab('clips');
       const unknownCount = newClips.filter((c) => c.isTimeUnknown).length;
-      if (unknownCount > 0) {
+      const highlightCount = newClips.filter((c) => c.isAutoHighlight).length;
+      if (highlightCount > 0) {
+        showToast(
+          'success',
+          `${sourceLabel} ${newClips.length}개 불러옴 · 긴 동영상 ${highlightCount}건의 하이라이트 3초 구간을 자동 추출했습니다.`
+        );
+      } else if (unknownCount > 0) {
         showToast(
           'info',
           `${sourceLabel} ${newClips.length}개 불러옴 · 시간 미확인 ${unknownCount}건은 우측에서 입력할 수 있어요.`
@@ -261,6 +267,12 @@ export function App() {
     );
   }, []);
 
+  const handleUpdateClipStart = useCallback((clipId: string, newStartSec: number) => {
+    setClips((prev) =>
+      prev.map((c) => (c.id === clipId ? { ...c, clipStartTime: newStartSec } : c))
+    );
+  }, []);
+
   const handleReorderClips = useCallback((fromIndex: number, toIndex: number) => {
     setClips((prev) => {
       const next = [...prev];
@@ -289,6 +301,9 @@ export function App() {
 
   const handleUpdateSettings = useCallback((patch: Partial<TimelineSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
+    if (patch.bgmPreset && patch.bgmPreset !== 'none') {
+      setIsPlaying(true);
+    }
   }, []);
 
   const handleSelectClip = useCallback((clipId: string, startTime: number) => {
@@ -437,6 +452,7 @@ export function App() {
                 onSelectClip={handleSelectClip}
                 onUpdateTimestamp={handleUpdateTimestamp}
                 onUpdateLocation={handleUpdateLocation}
+                onUpdateClipStart={handleUpdateClipStart}
                 onReorderClips={handleReorderClips}
                 onDeleteClip={handleDeleteClip}
                 onAutoSortChronological={handleAutoSort}

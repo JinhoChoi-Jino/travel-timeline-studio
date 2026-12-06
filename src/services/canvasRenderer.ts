@@ -183,9 +183,9 @@ function drawCenterDateTimeOverlay(
   const cy = height / 2;
   const minDim = Math.min(width, height);
 
-  const dateFontSize = Math.round(minDim * 0.036); // ~39px on 1080
-  const timeFontSize = Math.round(minDim * 0.118); // ~127px on 1080
-  const dateTracking = Math.round(dateFontSize * 0.18);
+  const dateFontSize = Math.round(minDim * 0.042); // ~45px on 1080
+  const timeFontSize = Math.round(minDim * 0.122); // ~132px on 1080
+  const dateTracking = Math.round(dateFontSize * 0.16);
   const timeTracking = Math.round(timeFontSize * 0.045);
 
   const dateY = cy - timeFontSize * 0.54;
@@ -291,6 +291,8 @@ function drawMapPinIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, s
 
 /**
  * Draw Bottom-Right Location Overlay with Map Pin icon.
+ * Sized to match the center date (YYYY.MM.DD) typography and dynamically fitted
+ * inside safe video margins across 9:16, 1:1, and 16:9 so it is never clipped.
  */
 function drawBottomRightLocation(
   ctx: CanvasRenderingContext2D,
@@ -305,40 +307,62 @@ function drawBottomRightLocation(
   if (!locationText) return;
 
   const minDim = Math.min(width, height);
-  const fontSize = Math.round(minDim * 0.031); // ~33px on 1080
-  const pinSize = Math.round(fontSize * 0.96);
-  const gap = Math.round(fontSize * 0.34);
+  // Match date text size (~45px on 1080p)
+  let fontSize = Math.round(minDim * 0.042);
 
-  // Safe margins (slightly higher bottom margin on 9:16 for Reels UI safety)
-  const padRight = Math.round(width * 0.055);
-  const padBottom = aspectRatio === '9:16' ? Math.round(height * 0.068) : Math.round(height * 0.055);
+  // Generous safe margins inside video dimensions (above mobile/Reels bottom UI)
+  const padRight = Math.round(width * 0.06);
+  const padBottom =
+    aspectRatio === '9:16'
+      ? Math.round(height * 0.115)
+      : aspectRatio === '1:1'
+        ? Math.round(height * 0.085)
+        : Math.round(height * 0.09);
 
+  const maxPillW = Math.round(width * 0.84);
   const sameAsPrev = prevClip && prevClip.location.trim() === locationText;
-  const fadeAlpha = sameAsPrev ? 1 : easeOutCubic(localTime / 0.35);
+  const fadeAlpha =
+    !prevClip || sameAsPrev ? 1 : 0.35 + 0.65 * easeOutCubic(localTime / 0.32);
 
   ctx.save();
   ctx.globalAlpha = clamp(fadeAlpha, 0, 1);
-  ctx.font = `500 ${fontSize}px "Pretendard Variable", "Pretendard", "Inter", sans-serif`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
-  const textWidth = ctx.measureText(locationText).width;
-  const pillPadX = Math.round(fontSize * 0.65);
-  const pillPadY = Math.round(fontSize * 0.38);
-  const pillW = pillPadX * 2 + pinSize + gap + textWidth;
-  const pillH = Math.round(fontSize + pillPadY * 2);
+  // Auto-fit fontSize if location text is unusually long so it never overflows
+  let pinSize = Math.round(fontSize * 0.94);
+  let gap = Math.round(fontSize * 0.34);
+  let pillPadX = Math.round(fontSize * 0.62);
+  let pillPadY = Math.round(fontSize * 0.38);
+  let textWidth = 0;
+  let pillW = 0;
 
-  const pillX = width - padRight - pillW;
-  const pillY = height - padBottom - pillH;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    ctx.font = `600 ${fontSize}px "Pretendard Variable", "Pretendard", "Inter", sans-serif`;
+    pinSize = Math.round(fontSize * 0.94);
+    gap = Math.round(fontSize * 0.34);
+    pillPadX = Math.round(fontSize * 0.62);
+    pillPadY = Math.round(fontSize * 0.38);
+    textWidth = ctx.measureText(locationText).width;
+    pillW = pillPadX * 2 + pinSize + gap + textWidth;
+    if (pillW <= maxPillW || fontSize <= Math.round(minDim * 0.026)) {
+      break;
+    }
+    fontSize = Math.round(fontSize * 0.88);
+  }
+
+  const pillH = Math.round(fontSize + pillPadY * 2);
+  const pillX = Math.max(Math.round(width * 0.06), width - padRight - pillW);
+  const pillY = Math.max(Math.round(height * 0.06), height - padBottom - pillH);
   const radius = pillH / 2;
 
-  // Frosted subtle dark pill backdrop for universal readability
+  // High-contrast frosted pill backdrop for universal readability
   ctx.beginPath();
   ctx.roundRect(pillX, pillY, pillW, pillH, radius);
-  ctx.fillStyle = 'rgba(10, 10, 14, 0.38)';
+  ctx.fillStyle = 'rgba(10, 10, 14, 0.56)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-  ctx.lineWidth = Math.max(1, Math.round(minDim * 0.0014));
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.lineWidth = Math.max(1.5, Math.round(minDim * 0.0018));
   ctx.stroke();
 
   const contentCy = pillY + pillH / 2;
@@ -346,8 +370,8 @@ function drawBottomRightLocation(
   drawMapPinIcon(ctx, pinCx, contentCy, pinSize);
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  ctx.shadowBlur = 8;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 10;
   ctx.fillText(locationText, pillX + pillPadX + pinSize + gap, contentCy + 1);
 
   ctx.restore();

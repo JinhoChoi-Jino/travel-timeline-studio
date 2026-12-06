@@ -65,14 +65,25 @@ export async function loadDemoTravelClips(): Promise<MediaClip[]> {
   const clips: MediaClip[] = [];
 
   for (const seed of DEMO_SEEDS) {
-    const img = await loadImageElement(seed.url);
+    let resolvedUrl = seed.url;
+    try {
+      const res = await fetch(seed.url);
+      if (res.ok) {
+        const blob = await res.blob();
+        resolvedUrl = URL.createObjectURL(blob);
+      }
+    } catch {
+      // Fallback to direct URL
+    }
+
+    const img = await loadImageElement(resolvedUrl);
     clips.push({
       id: `${seed.id}_${Date.now()}`,
       kind: 'photo',
       source: 'demo',
       filename: seed.filename,
-      objectUrl: seed.url,
-      thumbnailUrl: seed.url,
+      objectUrl: resolvedUrl,
+      thumbnailUrl: resolvedUrl,
       mimeType: 'image/jpeg',
       width: img.naturalWidth || 1080,
       height: img.naturalHeight || 1920,

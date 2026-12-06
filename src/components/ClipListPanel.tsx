@@ -8,12 +8,14 @@ import {
   Image as ImageIcon,
   MapPin,
   Plus,
+  Scissors,
   Trash2,
 } from 'lucide-react';
 import type { ClipSegment, MediaClip } from '../types/timeline';
 import {
   formatDatetimeLocalValue,
   formatInlineDateTime,
+  formatSeconds,
   parseInlineDateTime,
 } from '../utils/dateTime';
 
@@ -24,6 +26,7 @@ interface ClipListPanelProps {
   onSelectClip: (clipId: string, startTime: number) => void;
   onUpdateTimestamp: (clipId: string, newTimestamp: number) => void;
   onUpdateLocation: (clipId: string, newLocation: string) => void;
+  onUpdateClipStart: (clipId: string, newStartSec: number) => void;
   onReorderClips: (fromIndex: number, toIndex: number) => void;
   onDeleteClip: (clipId: string) => void;
   onAutoSortChronological: () => void;
@@ -39,6 +42,7 @@ interface ClipRowProps {
   onSelect: () => void;
   onUpdateTimestamp: (ts: number) => void;
   onUpdateLocation: (loc: string) => void;
+  onUpdateClipStart: (startSec: number) => void;
   onDelete: () => void;
   onDragStart: () => void;
   onDragOver: (e: React.DragEvent) => void;
@@ -55,6 +59,7 @@ function ClipRow({
   onSelect,
   onUpdateTimestamp,
   onUpdateLocation,
+  onUpdateClipStart,
   onDelete,
   onDragStart,
   onDragOver,
@@ -234,6 +239,31 @@ function ClipRow({
               className="w-full pl-6 pr-2 py-1 rounded-md text-[11px] bg-zinc-950/90 border border-white/[0.08] focus:border-white/30 text-zinc-200 placeholder:text-zinc-600 outline-none transition-colors"
             />
           </div>
+
+          {/* Auto-Extracted 3s Highlight Control for Long Videos */}
+          {clip.kind === 'video' && clip.isAutoHighlight && clip.naturalDuration && clip.naturalDuration > 3.5 && (
+            <div className="pt-1 space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
+                  <Scissors className="w-2.5 h-2.5" />
+                  하이라이트 3초 자동 추출
+                </span>
+                <span className="font-mono tabular-nums text-zinc-400">
+                  {formatSeconds(clip.clipStartTime ?? 0)}–{formatSeconds((clip.clipStartTime ?? 0) + 3)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0.1, Number((clip.naturalDuration - 3).toFixed(1)))}
+                step={0.1}
+                value={clip.clipStartTime ?? 0}
+                onChange={(e) => onUpdateClipStart(parseFloat(e.target.value))}
+                className="studio-slider w-full"
+                aria-label="하이라이트 시작 시점 조절"
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -247,6 +277,7 @@ export function ClipListPanel({
   onSelectClip,
   onUpdateTimestamp,
   onUpdateLocation,
+  onUpdateClipStart,
   onReorderClips,
   onDeleteClip,
   onAutoSortChronological,
@@ -319,6 +350,7 @@ export function ClipListPanel({
                 onSelect={() => onSelectClip(clip.id, seg?.startTime ?? 0)}
                 onUpdateTimestamp={(ts) => onUpdateTimestamp(clip.id, ts)}
                 onUpdateLocation={(loc) => onUpdateLocation(clip.id, loc)}
+                onUpdateClipStart={(sec) => onUpdateClipStart(clip.id, sec)}
                 onDelete={() => onDeleteClip(clip.id)}
                 onDragStart={() => setDragIndex(idx)}
                 onDragOver={(e) => {

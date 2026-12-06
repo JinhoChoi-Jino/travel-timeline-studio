@@ -1,5 +1,13 @@
 import type { MediaClip } from '../types/timeline';
-import { extractExifFromBlob, loadImageElement, loadVideoElement, createVideoThumbnail } from './mediaProcessor';
+import {
+  createVideoThumbnail,
+  detectVideoHighlightStart,
+  extractExifFromBlob,
+  extractVideoMetadataFromBlob,
+  loadImageElement,
+  loadVideoElement,
+  seekVideo,
+} from './mediaProcessor';
 import { reverseGeocode } from './geocoding';
 
 const PHOTOS_PICKER_API = 'https://photospicker.googleapis.com/v1';
@@ -239,7 +247,14 @@ export async function pickFromGooglePhotos(
     let latitude: number | undefined;
     let longitude: number | undefined;
 
-    if (!isVideo) {
+    if (isVideo) {
+      const meta = await extractVideoMetadataFromBlob(blob);
+      if (capturedAt === null && meta.capturedAt !== null) {
+        capturedAt = meta.capturedAt;
+      }
+      latitude = meta.latitude;
+      longitude = meta.longitude;
+    } else {
       const exif = await extractExifFromBlob(blob);
       if (capturedAt === null && exif.capturedAt !== null) {
         capturedAt = exif.capturedAt;
@@ -251,6 +266,8 @@ export async function pickFromGooglePhotos(
     let width = item.mediaFile.mediaFileMetadata?.width ?? 1080;
     let height = item.mediaFile.mediaFileMetadata?.height ?? 1920;
     let naturalDuration: number | undefined;
+    let clipStartTime: number | undefined;
+    let isAutoHighlight = false;
     let thumbnailUrl = objectUrl;
     let element: HTMLImageElement | HTMLVideoElement | undefined;
 
@@ -259,7 +276,11 @@ export async function pickFromGooglePhotos(
       width = videoEl.videoWidth || width;
       height = videoEl.videoHeight || height;
       naturalDuration = Number.isFinite(videoEl.duration) ? videoEl.duration : 3;
-      thumbnailUrl = await createVideoThumbnail(videoEl);
+      const highlight = await detectVideoHighlightStart(videoEl, 3.0, onStatus);
+      clipStartTime = highlight.startTime;
+      isAutoHighlight = highlight.isAutoHighlight;
+      thumbnailUrl = await createVideoThumbnail(videoEl, clipStartTime + 0.5);
+      await seekVideo(videoEl, clipStartTime, 600);
       element = videoEl;
     } else {
       const imgEl = await loadImageElement(objectUrl);
@@ -284,6 +305,8 @@ export async function pickFromGooglePhotos(
       width,
       height,
       naturalDuration,
+      clipStartTime,
+      isAutoHighlight,
       capturedAt,
       isTimeUnknown: capturedAt === null,
       latitude,

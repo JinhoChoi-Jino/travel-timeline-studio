@@ -120,11 +120,15 @@ export function computeTimelineSegments(
     let duration: number = settings.cutDuration;
 
     if (clip.kind === 'video' && clip.naturalDuration && clip.naturalDuration > 0.2) {
-      if (settings.videoDurationMode === 'original') {
-        // Clamp very long videos to 15s for timeline pacing while honoring original clip length
-        duration = Math.min(Math.max(clip.naturalDuration, 0.8), 15);
+      const startOff = clip.clipStartTime ?? 0;
+      const available = Math.max(0.8, clip.naturalDuration - startOff);
+      if (clip.isAutoHighlight) {
+        // Automatically extracted 3-second highlight from a longer video
+        duration = Math.min(3.0, available);
+      } else if (settings.videoDurationMode === 'original') {
+        duration = Math.min(available, 15);
       } else {
-        duration = Math.min(settings.cutDuration, Math.max(clip.naturalDuration, 0.8));
+        duration = Math.min(settings.cutDuration, available);
       }
     }
 

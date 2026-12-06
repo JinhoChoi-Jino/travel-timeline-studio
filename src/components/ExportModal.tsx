@@ -49,6 +49,7 @@ export function ExportModal({
   const [resultBlob, setResultBlob] = useState<Blob | null>(null);
   const [resultUrl, setResultUrl] = useState<string | null>(null);
   const [usedEngine, setUsedEngine] = useState<ExportEngine>('webcodecs');
+  const [hasAudioTrack, setHasAudioTrack] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Google Drive upload state
@@ -70,6 +71,7 @@ export function ExportModal({
       setResultUrl(null);
     }
     setResultBlob(null);
+    setHasAudioTrack(false);
     setErrorMsg(null);
     setDriveResult(null);
     setDriveError(null);
@@ -81,7 +83,7 @@ export function ExportModal({
     });
 
     try {
-      const { blob, engine } = await exportTimelineToMp4(
+      const { blob, engine, hasAudioTrack: audioIncluded } = await exportTimelineToMp4(
         segments,
         settings,
         (p) => setProgress(p),
@@ -92,6 +94,7 @@ export function ExportModal({
       setResultBlob(blob);
       setResultUrl(url);
       setUsedEngine(engine);
+      setHasAudioTrack(audioIncluded);
     } catch (err) {
       if (err instanceof Error && err.message === 'CANCELLED') {
         setProgress((prev) => ({ ...prev, stage: 'cancelled', message: '인코딩이 취소되었습니다.' }));
@@ -209,8 +212,10 @@ export function ExportModal({
                 <span className="inline-flex items-center gap-1.5 font-mono">
                   <Cpu className="w-3.5 h-3.5" />
                   {progress.engine === 'webcodecs'
-                    ? 'WebCodecs (mp4-muxer) 고속 인코더'
-                    : 'FFmpeg.wasm 폴백 인코더'}
+                    ? 'WebCodecs (H.264 + AAC) 고속 인코더'
+                    : progress.engine === 'webcodecs-ffmpeg-audio'
+                      ? 'WebCodecs H.264 + FFmpeg AAC 합성'
+                      : 'FFmpeg.wasm 폴백 인코더'}
                 </span>
                 <button
                   type="button"
@@ -250,12 +255,17 @@ export function ExportModal({
                 />
               </div>
 
-              <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-900/80 border border-white/[0.07] text-[11px] text-zinc-400">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-zinc-900/80 border border-white/[0.07] text-[11px] text-zinc-400">
                 <span className="inline-flex items-center gap-1.5 text-emerald-300 font-medium">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  렌더링 완료 ({usedEngine === 'webcodecs' ? 'WebCodecs' : 'FFmpeg.wasm'})
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {usedEngine === 'webcodecs'
+                    ? 'WebCodecs 완료'
+                    : usedEngine === 'webcodecs-ffmpeg-audio'
+                      ? 'WebCodecs + FFmpeg AAC 완료'
+                      : 'FFmpeg.wasm 완료'}
+                  {hasAudioTrack ? ' · BGM 포함' : ' · 무음'}
                 </span>
-                <span className="font-mono text-zinc-300">{sizeMb} MB · MP4</span>
+                <span className="font-mono text-zinc-300 shrink-0">{sizeMb} MB · MP4</span>
               </div>
 
               {/* Action Buttons: Local Download + Google Drive Upload */}

@@ -52,6 +52,10 @@ export interface MediaClip {
   height: number;
   /** Video natural duration in seconds (for video clips) */
   naturalDuration?: number;
+  /** Start offset in seconds for video clips (auto-extracted 3s highlight start) */
+  clipStartTime?: number;
+  /** True when a 3-second highlight was automatically extracted from a longer video */
+  isAutoHighlight?: boolean;
   /** Capture timestamp in epoch milliseconds. Null/undefined if unknown, fallback used for sorting */
   capturedAt: number | null;
   /** True when original EXIF/metadata lacked a capture timestamp */
@@ -97,7 +101,7 @@ export interface GoogleAuthState {
   userPicture?: string;
 }
 
-export type ExportEngine = 'webcodecs' | 'ffmpeg';
+export type ExportEngine = 'webcodecs' | 'webcodecs-ffmpeg-audio' | 'ffmpeg';
 
 export interface ExportProgress {
   stage: 'preparing' | 'audio' | 'encoding' | 'muxing' | 'done' | 'error' | 'cancelled';

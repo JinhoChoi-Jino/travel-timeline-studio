@@ -55,7 +55,7 @@ export function PreviewStage({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const audioGainRef = useRef<GainNode | null>(null);
-  const audioBufferRef = useRef<AudioBuffer | null>(null);
+  const audioReqIdRef = useRef<number>(0);
 
   const [displayTime, setDisplayTime] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -64,6 +64,7 @@ export function PreviewStage({
   const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
 
   const stopLiveAudio = useCallback(() => {
+    audioReqIdRef.current += 1;
     try {
       audioSourceRef.current?.stop();
     } catch {
@@ -73,50 +74,27 @@ export function PreviewStage({
     audioSourceRef.current = null;
   }, []);
 
-  // Load or switch BGM AudioBuffer whenever preset or custom buffer changes
-  useEffect(() => {
-    let cancelled = false;
-    async function prepareBuffer() {
-      if (settings.bgmPreset === 'none') {
-        audioBufferRef.current = null;
-        stopLiveAudio();
-        return;
-      }
-      if (settings.bgmPreset === 'custom') {
-        audioBufferRef.current = settings.customBgmBuffer ?? null;
-        return;
-      }
-      try {
-        const buf = await getPresetAudioBuffer(settings.bgmPreset);
-        if (!cancelled) {
-          audioBufferRef.current = buf;
-        }
-      } catch (err) {
-        console.warn('BGM preset render error:', err);
-      }
-    }
-    prepareBuffer();
-    return () => {
-      cancelled = true;
-    };
-  }, [settings.bgmPreset, settings.customBgmBuffer, stopLiveAudio]);
-
-  // Start or stop live Web Audio BGM in sync with playhead
+  // Start or stop live Web Audio BGM in sync with playhead & CURRENT preset
   const startLiveAudioAt = useCallback(
     async (timelineSec: number) => {
       stopLiveAudio();
+      const reqId = audioReqIdRef.current;
+
       if (isMuted || settings.bgmPreset === 'none' || settings.bgmVolume <= 0.001) return;
 
-      let buf = audioBufferRef.current;
-      if (!buf && settings.bgmPreset !== 'custom') {
+      let buf: AudioBuffer | null = null;
+      if (settings.bgmPreset === 'custom') {
+        buf = settings.customBgmBuffer ?? null;
+      } else {
         try {
           buf = await getPresetAudioBuffer(settings.bgmPreset);
-          audioBufferRef.current = buf;
         } catch {
           return;
         }
       }
-      if (!buf) return;
+
+      // Abort if another start/stop occurred while rendering the preset buffer
+      if (!buf || reqId !== audioReqIdRef.current) return;
 
       try {
         if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
@@ -129,6 +107,8 @@ export function PreviewStage({
         if (ctx.state === 'suspended') {
           await ctx.resume();
         }
+
+        if (reqId !== audioReqIdRef.current) return;
 
         const source = ctx.createBufferSource();
         source.buffer = buf;
@@ -149,7 +129,7 @@ export function PreviewStage({
         // Browser autoplay policy before first user gesture: video preview still plays cleanly
       }
     },
-    [isMuted, settings.bgmPreset, settings.bgmVolume, stopLiveAudio]
+    [isMuted, settings.bgmPreset, settings.bgmVolume, settings.customBgmBuffer, stopLiveAudio]
   );
 
   // Sync live audio gain on mute or volume change
@@ -163,7 +143,7 @@ export function PreviewStage({
     }
   }, [isMuted, settings.bgmVolume]);
 
-  // Restart audio when play state or preset changes
+  // Restart audio immediately whenever play state or BGM preset/custom buffer changes
   useEffect(() => {
     if (isPlaying && segments.length > 0) {
       startLiveAudioAt(currentTimeRef.current);
@@ -194,16 +174,17 @@ export function PreviewStage({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Sync video elements for active segment
+      // Sync video elements for active segment (respecting auto-extracted 3s highlight offset)
       for (const seg of segments) {
         if (seg.clip.kind === 'video' && seg.clip.element instanceof HTMLVideoElement) {
           const vid = seg.clip.element;
           const isActive = timeSec >= seg.startTime && timeSec < seg.endTime;
           if (isActive) {
-            const localT = Math.max(0, timeSec - seg.startTime);
-            if (Math.abs(vid.currentTime - localT) > 0.25) {
+            const startOffset = seg.clip.clipStartTime ?? 0;
+            const targetT = startOffset + Math.max(0, timeSec - seg.startTime);
+            if (Math.abs(vid.currentTime - targetT) > 0.25) {
               try {
-                vid.currentTime = Math.min(localT, Math.max((vid.duration || 0.1) - 0.05, 0));
+                vid.currentTime = Math.min(targetT, Math.max((vid.duration || 0.1) - 0.05, 0));
               } catch {
                 // Ignore seek error while loading
               }

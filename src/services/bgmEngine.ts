@@ -445,7 +445,8 @@ export async function renderTimelineAudioBuffer(
   preset: BgmPresetId,
   durationSec: number,
   volume: number,
-  customBuffer?: AudioBuffer
+  customBuffer?: AudioBuffer,
+  targetSampleRate = SAMPLE_RATE
 ): Promise<AudioBuffer | null> {
   if (preset === 'none' || durationSec <= 0 || volume <= 0.001) {
     return null;
@@ -460,8 +461,8 @@ export async function renderTimelineAudioBuffer(
 
   if (!sourceBuffer) return null;
 
-  const totalFrames = Math.ceil(durationSec * SAMPLE_RATE);
-  const offline = new OfflineAudioContext(2, totalFrames, SAMPLE_RATE);
+  const totalFrames = Math.ceil(durationSec * targetSampleRate);
+  const offline = new OfflineAudioContext(2, totalFrames, targetSampleRate);
 
   const src = offline.createBufferSource();
   src.buffer = sourceBuffer;
