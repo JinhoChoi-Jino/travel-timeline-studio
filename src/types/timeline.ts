@@ -99,8 +99,10 @@ export interface MediaClip {
   location: string;
   /** True while reverse geocoding is in flight */
   isGeocoding?: boolean;
-  /** Loaded HTMLImageElement or HTMLVideoElement for fast canvas drawing */
-  element?: HTMLImageElement | HTMLVideoElement;
+  /** True while thumbnail / EXIF / resized bitmap is being hydrated in background */
+  isLoading?: boolean;
+  /** Loaded HTMLImageElement, HTMLVideoElement, or resized ImageBitmap (<=1920px) for fast canvas drawing */
+  element?: HTMLImageElement | HTMLVideoElement | ImageBitmap;
 }
 
 export interface TimelineSettings {

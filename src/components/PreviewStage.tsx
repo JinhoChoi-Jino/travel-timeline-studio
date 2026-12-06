@@ -307,6 +307,9 @@ export function PreviewStage({
             const targetT = Math.min(startOffset + Math.max(0, timeSec - seg.startTime), maxT);
 
             if (playingVideos) {
+              if (vid.preload !== 'auto') {
+                vid.preload = 'auto';
+              }
               if (vid.paused) {
                 vid.play().catch(() => {});
                 if (!vid.seeking && Math.abs(vid.currentTime - targetT) > 0.06) {

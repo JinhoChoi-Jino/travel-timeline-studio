@@ -19,6 +19,7 @@ import { pickFromGooglePhotos } from './services/googlePhotos';
 import {
   disposeClipMedia,
   processLocalFiles,
+  processLocalFilesStreaming,
   unlockVideosForExport,
 } from './services/mediaProcessor';
 import { decodeUploadedAudioFile } from './services/bgmEngine';
@@ -95,30 +96,32 @@ export function App() {
 
   const hasVideoClips = useMemo(() => clips.some((c) => c.kind === 'video'), [clips]);
 
+  // Propagate known GPS locations to nearby clips within ±2h that lack GPS
+  const propagateNearbyLocations = useCallback((list: MediaClip[]): MediaClip[] => {
+    const withLoc = list.filter((c) => c.location.trim().length > 0 && c.capturedAt !== null);
+    if (withLoc.length === 0) return list;
+
+    const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+    return list.map((clip) => {
+      if (clip.location.trim().length > 0 || clip.capturedAt === null) return clip;
+      let closest: MediaClip | null = null;
+      let minDiff = TWO_HOURS_MS;
+      for (const donor of withLoc) {
+        const diff = Math.abs((donor.capturedAt as number) - clip.capturedAt);
+        if (diff <= minDiff) {
+          minDiff = diff;
+          closest = donor;
+        }
+      }
+      return closest ? { ...clip, location: closest.location } : clip;
+    });
+  }, []);
+
   // Append newly imported clips, auto-sort chronologically, propagate nearby GPS locations (±2h), and auto-play
   const ingestClips = useCallback(
     (newClips: MediaClip[], sourceLabel: string) => {
       if (newClips.length === 0) return;
-      setClips((prev) => {
-        const merged = sortClipsChronologically([...prev, ...newClips]);
-        const withLoc = merged.filter((c) => c.location.trim().length > 0 && c.capturedAt !== null);
-        if (withLoc.length === 0) return merged;
-
-        const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
-        return merged.map((clip) => {
-          if (clip.location.trim().length > 0 || clip.capturedAt === null) return clip;
-          let closest: MediaClip | null = null;
-          let minDiff = TWO_HOURS_MS;
-          for (const donor of withLoc) {
-            const diff = Math.abs((donor.capturedAt as number) - clip.capturedAt);
-            if (diff <= minDiff) {
-              minDiff = diff;
-              closest = donor;
-            }
-          }
-          return closest ? { ...clip, location: closest.location } : clip;
-        });
-      });
+      setClips((prev) => propagateNearbyLocations(sortClipsChronologically([...prev, ...newClips])));
       setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
       setIsPlaying(true);
       setInspectorTab('clips');
@@ -127,7 +130,7 @@ export function App() {
       if (highlightCount > 0) {
         showToast(
           'success',
-          `${sourceLabel} ${newClips.length}개 불러옴 · 긴 동영상 ${highlightCount}건의 하이라이트 3초 구간을 자동 추출했습니다.`
+          `${sourceLabel} ${newClips.length}개 불러옴 · 긴 동영상 ${highlightCount}건의 하이라이트 3초 구간을 자동 설정했습니다.`
         );
       } else if (unknownCount > 0) {
         showToast(
@@ -138,7 +141,7 @@ export function App() {
         showToast('success', `${sourceLabel} ${newClips.length}개를 촬영 시간순으로 정렬했습니다.`);
       }
     },
-    [showToast]
+    [propagateNearbyLocations, showToast]
   );
 
   // Ensure a valid Google OAuth token (prompts sign-in if needed)
@@ -240,37 +243,87 @@ export function App() {
     }
   };
 
-  // Local file upload (images, HEIC, videos including .MOV/HEVC)
+  // Local file upload: instant placeholder render + full Promise.all background hydration
   const handleLocalFiles = useCallback(
     async (fileList: FileList | File[]) => {
       const arr = Array.from(fileList);
       if (arr.length === 0) return;
 
-      setBusyMessage(`파일 ${arr.length}개 처리 중...`);
+      let startedAutoPlay = false;
+      setBusyMessage(`파일 ${arr.length}개 병렬 로딩 중...`);
+
       try {
-        const { clips: processed, failedFiles } = await processLocalFiles(arr, (status) =>
-          setBusyMessage(status)
-        );
-        if (processed.length === 0) {
-          if (failedFiles.length > 0) {
+        const summary = await processLocalFilesStreaming(arr, {
+          onPlaceholdersReady: (placeholders) => {
+            setClips((prev) => sortClipsChronologically([...prev, ...placeholders]));
+            setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
+            setInspectorTab('clips');
+          },
+          onClipPatched: (clipId, patch) => {
+            setClips((prev) => {
+              const updated = prev.map((c) => {
+                if (c.id !== clipId) return c;
+                // Preserve manual location if user already edited it while geocoding was in flight
+                const nextLocation =
+                  patch.location !== undefined && c.location.trim().length === 0
+                    ? patch.location
+                    : c.location;
+                return { ...c, ...patch, location: nextLocation };
+              });
+              return patch.location ? propagateNearbyLocations(updated) : updated;
+            });
+
+            if (patch.element && !startedAutoPlay) {
+              startedAutoPlay = true;
+              setIsPlaying(true);
+            }
+          },
+          onClipFailed: (clipId) => {
+            setClips((prev) => prev.filter((c) => c.id !== clipId));
+          },
+          onStatus: (status) => setBusyMessage(status),
+        });
+
+        if (summary.totalSupported === 0) {
+          showToast(
+            'error',
+            '지원하는 사진(.jpg, .png, .webp, .heic) 또는 동영상(.mp4, .mov) 파일이 없습니다.'
+          );
+          return;
+        }
+
+        if (summary.succeededCount === 0) {
+          if (summary.failedFiles.length > 0) {
             showToast(
               'error',
-              `파일 로드 실패 (${failedFiles[0].name}): ${failedFiles[0].reason}`
-            );
-          } else {
-            showToast(
-              'error',
-              '지원하는 사진(.jpg, .png, .webp, .heic) 또는 동영상(.mp4, .mov) 파일이 없습니다.'
+              `파일 로드 실패 (${summary.failedFiles[0].name}): ${summary.failedFiles[0].reason}`
             );
           }
+          return;
+        }
+
+        // Final chronological sort + GPS propagation once all parallel EXIF slices settle
+        setClips((prev) => propagateNearbyLocations(sortClipsChronologically(prev)));
+        setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
+        setIsPlaying(true);
+
+        if (summary.failedFiles.length > 0) {
+          showToast(
+            'info',
+            `${summary.succeededCount}개 로드 완료 · ${summary.failedFiles.length}개 실패 (${summary.failedFiles[0].name})`
+          );
+        } else if (summary.highlightCount > 0) {
+          showToast(
+            'success',
+            `로컬 파일 ${summary.succeededCount}개 병렬 로드 완료 · 긴 동영상 ${summary.highlightCount}건 하이라이트 3초 자동 설정`
+          );
+        } else if (summary.unknownTimeCount > 0) {
+          showToast(
+            'info',
+            `로컬 파일 ${summary.succeededCount}개 불러옴 · 시간 미확인 ${summary.unknownTimeCount}건은 우측에서 입력할 수 있어요.`
+          );
         } else {
-          ingestClips(processed, '로컬 파일');
-          if (failedFiles.length > 0) {
-            showToast(
-              'info',
-              `${processed.length}개 로드 완료 · ${failedFiles.length}개 실패 (${failedFiles[0].name})`
-            );
-          }
+          showToast('success', `로컬 파일 ${summary.succeededCount}개를 촬영 시간순으로 정렬했습니다.`);
         }
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : '파일 처리 중 오류가 발생했습니다.');
@@ -278,7 +331,7 @@ export function App() {
         setBusyMessage(null);
       }
     },
-    [ingestClips, showToast]
+    [propagateNearbyLocations, showToast]
   );
 
   // Custom MP3/M4A BGM upload

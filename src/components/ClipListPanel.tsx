@@ -6,6 +6,7 @@ import {
   Film,
   GripVertical,
   Image as ImageIcon,
+  Loader2,
   MapPin,
   Plus,
   Scissors,
@@ -134,6 +135,10 @@ function ClipRow({
               alt={clip.filename}
               className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-200"
             />
+          ) : clip.isLoading ? (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-500">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400/80" />
+            </div>
           ) : (
             <div className="w-full h-full flex items-center justify-center text-zinc-600">
               {clip.kind === 'video' ? <Film className="w-5 h-5" /> : <ImageIcon className="w-5 h-5" />}

@@ -1,7 +1,7 @@
 import type { MediaClip } from '../types/timeline';
 import {
+  decodeResizedImageSource,
   extractExifFromBlob,
-  extractVideoMetadataFromBlob,
   loadImageElement,
   prepareVideoFromBlob,
 } from './mediaProcessor';
@@ -270,163 +270,162 @@ export async function pickFromGooglePhotos(
     nextPageToken = data.nextPageToken;
   } while (nextPageToken);
 
-  const clips: MediaClip[] = [];
   let corsFallbackVideoCount = 0;
   let failedCount = 0;
+  let completedCount = 0;
+  const totalCount = pickedItems.length;
 
-  for (let i = 0; i < pickedItems.length; i++) {
-    const item = pickedItems[i];
-    if (!item.mediaFile?.baseUrl) continue;
+  onStatus?.(`Google Photos 미디어 ${totalCount}개 병렬 다운로드 중...`);
 
-    const filename =
-      item.mediaFile.filename ||
-      `google_media_${i + 1}.${item.type === 'VIDEO' ? 'mov' : 'jpg'}`;
-    const isVideo =
-      item.type === 'VIDEO' ||
-      Boolean(item.mediaFile.mimeType?.startsWith('video/')) ||
-      /\.(mov|mp4|m4v|webm)$/i.test(filename);
+  const results = await Promise.all(
+    pickedItems.map(async (item, i): Promise<MediaClip | null> => {
+      if (!item.mediaFile?.baseUrl) return null;
 
-    onStatus?.(`미디어 다운로드 중 (${i + 1}/${pickedItems.length}): ${filename}`);
+      const filename =
+        item.mediaFile.filename ||
+        `google_media_${i + 1}.${item.type === 'VIDEO' ? 'mov' : 'jpg'}`;
+      const isVideo =
+        item.type === 'VIDEO' ||
+        Boolean(item.mediaFile.mimeType?.startsWith('video/')) ||
+        /\.(mov|mp4|m4v|webm)$/i.test(filename);
 
-    // Extract creation time from API metadata
-    const rawTimeStr =
-      item.mediaMetadata?.creationTime ||
-      item.createTime ||
-      item.mediaFile.mediaFileMetadata?.creationTime;
-    let capturedAt: number | null = rawTimeStr ? Date.parse(rawTimeStr) : null;
-    if (capturedAt !== null && Number.isNaN(capturedAt)) {
-      capturedAt = null;
-    }
+      // Extract creation time from API metadata directly (zero binary scan needed!)
+      const rawTimeStr =
+        item.mediaMetadata?.creationTime ||
+        item.createTime ||
+        item.mediaFile.mediaFileMetadata?.creationTime;
+      let capturedAt: number | null = rawTimeStr ? Date.parse(rawTimeStr) : null;
+      if (capturedAt !== null && Number.isNaN(capturedAt)) {
+        capturedAt = null;
+      }
 
-    try {
-      if (isVideo) {
-        const videoBlob = await tryFetchGooglePhotosVideoBlob(
-          item.mediaFile.baseUrl,
-          accessToken,
-          signal
-        );
-
-        if (videoBlob) {
-          const meta = await extractVideoMetadataFromBlob(videoBlob);
-          if (capturedAt === null && meta.capturedAt !== null) {
-            capturedAt = meta.capturedAt;
-          }
-          const location =
-            meta.latitude !== undefined && meta.longitude !== undefined
-              ? await reverseGeocode(meta.latitude, meta.longitude)
-              : '';
-
-          const prepared = await prepareVideoFromBlob(
-            videoBlob,
-            filename,
-            meta.durationHint,
-            onStatus
+      try {
+        if (isVideo) {
+          const videoBlob = await tryFetchGooglePhotosVideoBlob(
+            item.mediaFile.baseUrl,
+            accessToken,
+            signal
           );
 
-          clips.push({
+          if (videoBlob) {
+            const prepared = await prepareVideoFromBlob(
+              videoBlob,
+              filename,
+              undefined,
+              onStatus
+            );
+
+            return {
+              id: `gphotos_${item.id}_${Date.now()}_${i}`,
+              kind: 'video',
+              source: 'google-photos',
+              filename,
+              objectUrl: prepared.objectUrl,
+              thumbnailUrl: prepared.thumbnailUrl,
+              mimeType: prepared.mimeType,
+              width: prepared.width,
+              height: prepared.height,
+              naturalDuration: prepared.naturalDuration,
+              clipStartTime: prepared.clipStartTime,
+              isAutoHighlight: prepared.isAutoHighlight,
+              capturedAt,
+              isTimeUnknown: capturedAt === null,
+              location: '',
+              element: prepared.element,
+            };
+          }
+
+          // CORS fallback: fetch clean full-HD poster frame without play-button overlay (`=w1920-h1920-no`)
+          const posterRes = await fetch(`${item.mediaFile.baseUrl}=w1920-h1920-no`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal,
+          });
+          if (!posterRes.ok) {
+            failedCount++;
+            return null;
+          }
+          const posterBlob = await posterRes.blob();
+          const posterUrl = URL.createObjectURL(posterBlob);
+          const imgEl = await loadImageElement(posterUrl);
+          corsFallbackVideoCount++;
+
+          return {
             id: `gphotos_${item.id}_${Date.now()}_${i}`,
-            kind: 'video',
+            kind: 'photo',
             source: 'google-photos',
             filename,
-            objectUrl: prepared.objectUrl,
-            thumbnailUrl: prepared.thumbnailUrl,
-            mimeType: prepared.mimeType,
-            width: prepared.width,
-            height: prepared.height,
-            naturalDuration: prepared.naturalDuration,
-            clipStartTime: prepared.clipStartTime,
-            isAutoHighlight: prepared.isAutoHighlight,
+            objectUrl: posterUrl,
+            thumbnailUrl: posterUrl,
+            mimeType: 'image/jpeg',
+            width: imgEl.naturalWidth || item.mediaFile.mediaFileMetadata?.width || 1080,
+            height: imgEl.naturalHeight || item.mediaFile.mediaFileMetadata?.height || 1920,
+            isCorsVideoFallback: true,
             capturedAt,
             isTimeUnknown: capturedAt === null,
-            latitude: meta.latitude,
-            longitude: meta.longitude,
-            location,
-            element: prepared.element,
+            location: '',
+            element: imgEl,
+          };
+        } else {
+          const blobRes = await fetch(`${item.mediaFile.baseUrl}=w1920-h1920`, {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+            signal,
           });
-          continue;
+
+          if (!blobRes.ok) {
+            failedCount++;
+            return null;
+          }
+
+          const blob = await blobRes.blob();
+          const objectUrl = URL.createObjectURL(blob);
+
+          const [exif, decoded] = await Promise.all([
+            extractExifFromBlob(blob),
+            decodeResizedImageSource(blob, objectUrl, 1920),
+          ]);
+
+          if (capturedAt === null && exif.capturedAt !== null) {
+            capturedAt = exif.capturedAt;
+          }
+
+          const location =
+            exif.latitude !== undefined && exif.longitude !== undefined
+              ? await reverseGeocode(exif.latitude, exif.longitude)
+              : '';
+
+          return {
+            id: `gphotos_${item.id}_${Date.now()}_${i}`,
+            kind: 'photo',
+            source: 'google-photos',
+            filename,
+            objectUrl,
+            thumbnailUrl: objectUrl,
+            mimeType: item.mediaFile.mimeType || 'image/jpeg',
+            width: decoded.width || item.mediaFile.mediaFileMetadata?.width || 1080,
+            height: decoded.height || item.mediaFile.mediaFileMetadata?.height || 1920,
+            capturedAt,
+            isTimeUnknown: capturedAt === null,
+            latitude: exif.latitude,
+            longitude: exif.longitude,
+            location,
+            element: decoded.element,
+          };
         }
-
-        // CORS fallback: fetch clean full-HD poster frame without play-button overlay (`=w1920-h1920-no`)
-        const posterRes = await fetch(`${item.mediaFile.baseUrl}=w1920-h1920-no`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-          signal,
-        });
-        if (!posterRes.ok) {
-          failedCount++;
-          continue;
-        }
-        const posterBlob = await posterRes.blob();
-        const posterUrl = URL.createObjectURL(posterBlob);
-        const imgEl = await loadImageElement(posterUrl);
-        corsFallbackVideoCount++;
-
-        clips.push({
-          id: `gphotos_${item.id}_${Date.now()}_${i}`,
-          kind: 'photo',
-          source: 'google-photos',
-          filename,
-          objectUrl: posterUrl,
-          thumbnailUrl: posterUrl,
-          mimeType: 'image/jpeg',
-          width: imgEl.naturalWidth || item.mediaFile.mediaFileMetadata?.width || 1080,
-          height: imgEl.naturalHeight || item.mediaFile.mediaFileMetadata?.height || 1920,
-          isCorsVideoFallback: true,
-          capturedAt,
-          isTimeUnknown: capturedAt === null,
-          location: '',
-          element: imgEl,
-        });
-      } else {
-        const blobRes = await fetch(`${item.mediaFile.baseUrl}=w1920-h1920`, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-          signal,
-        });
-
-        if (!blobRes.ok) {
-          failedCount++;
-          continue;
-        }
-
-        const blob = await blobRes.blob();
-        const objectUrl = URL.createObjectURL(blob);
-
-        const exif = await extractExifFromBlob(blob);
-        if (capturedAt === null && exif.capturedAt !== null) {
-          capturedAt = exif.capturedAt;
-        }
-
-        const imgEl = await loadImageElement(objectUrl);
-        const location =
-          exif.latitude !== undefined && exif.longitude !== undefined
-            ? await reverseGeocode(exif.latitude, exif.longitude)
-            : '';
-
-        clips.push({
-          id: `gphotos_${item.id}_${Date.now()}_${i}`,
-          kind: 'photo',
-          source: 'google-photos',
-          filename,
-          objectUrl,
-          thumbnailUrl: objectUrl,
-          mimeType: item.mediaFile.mimeType || 'image/jpeg',
-          width: imgEl.naturalWidth || item.mediaFile.mediaFileMetadata?.width || 1080,
-          height: imgEl.naturalHeight || item.mediaFile.mediaFileMetadata?.height || 1920,
-          capturedAt,
-          isTimeUnknown: capturedAt === null,
-          latitude: exif.latitude,
-          longitude: exif.longitude,
-          location,
-          element: imgEl,
-        });
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        console.error(`Failed to load Google Photos item ${filename}:`, err);
+        failedCount++;
+        return null;
+      } finally {
+        completedCount++;
+        onStatus?.(`Google Photos 미디어 병렬 불러오기 (${completedCount}/${totalCount})...`);
       }
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      console.error(`Failed to load Google Photos item ${filename}:`, err);
-      failedCount++;
-    }
-  }
+    })
+  );
+
+  const clips = results.filter((c): c is MediaClip => c !== null);
 
   // Best-effort cleanup of picker session
   fetch(`${PHOTOS_PICKER_API}/sessions/${encodeURIComponent(session.id)}`, {

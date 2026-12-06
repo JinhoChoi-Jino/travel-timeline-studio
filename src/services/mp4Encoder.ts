@@ -470,6 +470,9 @@ class UniversalVideoFrameStepper {
       vid.muted = true;
       vid.defaultMuted = true;
       vid.playsInline = true;
+      if (vid.preload !== 'auto') {
+        vid.preload = 'auto';
+      }
 
       await seekVideo(vid, targetT, 1200);
 
