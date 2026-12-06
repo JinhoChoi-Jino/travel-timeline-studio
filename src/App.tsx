@@ -18,7 +18,6 @@ import {
 import { pickFromGooglePhotos } from './services/googlePhotos';
 import { disposeClipMedia, processLocalFiles } from './services/mediaProcessor';
 import { decodeUploadedAudioFile } from './services/bgmEngine';
-import { loadDemoTravelClips } from './services/demoData';
 import { computeTimelineSegments, sortClipsChronologically } from './utils/dateTime';
 import { Header } from './components/Header';
 import { EmptyWelcomeStage } from './components/EmptyWelcomeStage';
@@ -187,7 +186,7 @@ export function App() {
         ? 'Google API 및 Cloudflare Worker 프록시 설정이 저장되었습니다.'
         : newClientId
           ? 'Google Client ID가 저장되었습니다.'
-          : '설정이 초기화되었습니다 (로컬/데모 모드).'
+          : '설정이 초기화되었습니다 (로컬 업로드 모드).'
     );
   };
 
@@ -277,34 +276,25 @@ export function App() {
     [ingestClips, showToast]
   );
 
-  // Instant 1-Click Demo Trip Loader
-  const handleLoadDemo = async () => {
-    setBusyMessage('도쿄 · 교토 데모 여행 타임라인을 불러오는 중...');
-    try {
-      const demoClips = await loadDemoTravelClips();
-      setClips(sortClipsChronologically(demoClips));
-      setSeekTrigger((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
-      setIsPlaying(true);
-      setInspectorTab('clips');
-      showToast('success', '도쿄 · 교토 여행 데모 타임라인이 준비되었습니다.');
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '데모 샘플 로드에 실패했습니다.');
-    } finally {
-      setBusyMessage(null);
-    }
-  };
-
   // Custom MP3/M4A BGM upload
   const handleUploadCustomBgm = async (file: File) => {
     setBusyMessage(`배경음악 디코딩 중: ${file.name}`);
     try {
       const buffer = await decodeUploadedAudioFile(file);
-      setSettings((prev) => ({
-        ...prev,
-        bgmPreset: 'custom',
-        customBgmName: file.name,
-        customBgmBuffer: buffer,
-      }));
+      const nextUrl = URL.createObjectURL(file);
+      setSettings((prev) => {
+        if (prev.customBgmUrl?.startsWith('blob:')) {
+          URL.revokeObjectURL(prev.customBgmUrl);
+        }
+        return {
+          ...prev,
+          bgmPreset: 'custom',
+          customBgmName: file.name,
+          customBgmBuffer: buffer,
+          customBgmUrl: nextUrl,
+        };
+      });
+      setIsPlaying(true);
       showToast('success', `배경음악 '${file.name}'이 적용되었습니다.`);
     } catch {
       showToast('error', '오디오 파일을 디코딩할 수 없습니다. MP3, M4A, WAV 파일을 사용해주세요.');
@@ -498,7 +488,6 @@ export function App() {
         onGoogleSignIn={handleGoogleSignIn}
         onGoogleSignOut={handleGoogleSignOut}
         onOpenGoogleConfig={() => setIsGoogleConfigOpen(true)}
-        onLoadDemo={handleLoadDemo}
         onOpenExport={handleOpenExport}
       />
 
@@ -512,7 +501,6 @@ export function App() {
               isBusy={Boolean(busyMessage)}
               onLocalUploadClick={() => fileInputRef.current?.click()}
               onGooglePhotosClick={handleGooglePhotosPick}
-              onLoadDemo={handleLoadDemo}
               onOpenGoogleConfig={() => setIsGoogleConfigOpen(true)}
             />
           ) : (

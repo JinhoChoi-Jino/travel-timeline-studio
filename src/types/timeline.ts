@@ -1,5 +1,5 @@
 export type MediaKind = 'photo' | 'video';
-export type MediaSource = 'local' | 'google-photos' | 'demo';
+export type MediaSource = 'local' | 'google-photos';
 
 export type AspectRatio = '9:16' | '1:1' | '16:9';
 export type TransitionStyle = 'fade' | 'countup';

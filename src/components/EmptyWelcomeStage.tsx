@@ -1,11 +1,10 @@
-import { Cloud, FolderUp, ImagePlus, MapPin, Music, Sparkles } from 'lucide-react';
+import { Cloud, FolderUp, ImagePlus, MapPin, Music } from 'lucide-react';
 
 interface EmptyWelcomeStageProps {
   isConfigured: boolean;
   isBusy: boolean;
   onLocalUploadClick: () => void;
   onGooglePhotosClick: () => void;
-  onLoadDemo: () => void;
   onOpenGoogleConfig: () => void;
 }
 
@@ -14,7 +13,6 @@ export function EmptyWelcomeStage({
   isBusy,
   onLocalUploadClick,
   onGooglePhotosClick,
-  onLoadDemo,
   onOpenGoogleConfig,
 }: EmptyWelcomeStageProps) {
   return (
@@ -30,13 +28,13 @@ export function EmptyWelcomeStage({
             하나의 타임라인 필름으로
           </h2>
           <p className="text-sm text-zinc-400 leading-relaxed">
-            사진(.JPG, .PNG, .WEBP, 아이폰 .HEIC)과 짧은 동영상(.MP4, .MOV)을 불러오면 촬영 시간순으로
+            사진(.JPG, .PNG, .WEBP, 아이폰 .HEIC)과 동영상(.MP4, .MOV)을 불러오면 촬영 시간순으로
             자동 정렬하고, 중앙 타임코드와 우측 하단 지명이 담긴 인스타그램용 MP4 영상을 즉시 생성합니다.
           </p>
         </div>
 
         {/* Primary Drop / Action Area */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             id="welcome-local-upload-btn"
             type="button"
@@ -74,30 +72,6 @@ export function EmptyWelcomeStage({
           </button>
         </div>
 
-        {/* Instant 1-Click Demo Mode */}
-        <button
-          id="welcome-demo-btn"
-          type="button"
-          onClick={onLoadDemo}
-          disabled={isBusy}
-          className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-amber-500/[0.08] hover:bg-amber-500/[0.14] border border-amber-500/20 text-left transition-colors cursor-pointer disabled:opacity-50"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-semibold text-amber-100 truncate">
-                도쿄 · 교토 여행 데모 샘플로 바로 체험하기
-              </div>
-              <div className="text-[11px] text-amber-200/70 truncate">
-                Google 로그인 없이 5컷 자동 정렬 · BGM · MP4 인코딩 즉시 테스트
-              </div>
-            </div>
-          </div>
-          <span className="text-xs font-medium text-amber-300 shrink-0">시작 →</span>
-        </button>
-
         {/* Subtle feature strip */}
         <div className="mt-6 pt-5 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-500">
           <div className="flex items-center gap-4">
@@ -120,7 +94,7 @@ export function EmptyWelcomeStage({
               onClick={onOpenGoogleConfig}
               className="text-zinc-400 hover:text-zinc-200 underline underline-offset-4 cursor-pointer"
             >
-              Google Client ID 설정
+              Google API 설정
             </button>
           )}
         </div>

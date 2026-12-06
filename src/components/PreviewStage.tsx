@@ -15,7 +15,7 @@ import {
   type TransitionStyle,
 } from '../types/timeline';
 import { renderTimelineFrame } from '../services/canvasRenderer';
-import { getPresetAudioBuffer } from '../services/bgmEngine';
+import { ensurePlaybackAudioSession, getPresetAudioUrl } from '../services/bgmEngine';
 import { formatSeconds } from '../utils/dateTime';
 
 interface PreviewStageProps {
@@ -51,99 +51,198 @@ export function PreviewStage({
   const lastFrameTsRef = useRef<number | null>(null);
   const activeClipIdRef = useRef<string | null>(null);
 
-  // Web Audio live playback refs
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
-  const audioGainRef = useRef<GainNode | null>(null);
+  // Native <audio> playback refs (uses iOS Media Playback channel so sound works on
+  // both AirPods AND iPhone built-in speaker even in Silent Mode, and recovers on route change)
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const currentAudioUrlRef = useRef<string>('');
   const audioReqIdRef = useRef<number>(0);
+  const intentionalPauseRef = useRef<boolean>(false);
+  const isPlayingRef = useRef<boolean>(isPlaying);
 
   const [displayTime, setDisplayTime] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
 
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
   const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
 
   const stopLiveAudio = useCallback(() => {
     audioReqIdRef.current += 1;
+    const audioEl = audioElRef.current;
+    if (!audioEl) return;
+    intentionalPauseRef.current = true;
     try {
-      audioSourceRef.current?.stop();
+      if (!audioEl.paused) {
+        audioEl.pause();
+      }
     } catch {
-      // Ignore already stopped
+      // Ignore pause error
     }
-    audioSourceRef.current?.disconnect();
-    audioSourceRef.current = null;
   }, []);
 
-  // Start or stop live Web Audio BGM in sync with playhead & CURRENT preset
-  const startLiveAudioAt = useCallback(
-    async (timelineSec: number) => {
-      stopLiveAudio();
-      const reqId = audioReqIdRef.current;
+  /** Resolve audio Blob URL for current BGM preset or uploaded custom track */
+  const resolveCurrentAudioUrl = useCallback(async (): Promise<string | null> => {
+    if (settings.bgmPreset === 'none') return null;
+    if (settings.bgmPreset === 'custom') {
+      return settings.customBgmUrl ?? null;
+    }
+    return getPresetAudioUrl(settings.bgmPreset);
+  }, [settings.bgmPreset, settings.customBgmUrl]);
 
-      if (isMuted || settings.bgmPreset === 'none' || settings.bgmVolume <= 0.001) return;
-
-      let buf: AudioBuffer | null = null;
-      if (settings.bgmPreset === 'custom') {
-        buf = settings.customBgmBuffer ?? null;
-      } else {
-        try {
-          buf = await getPresetAudioBuffer(settings.bgmPreset);
-        } catch {
+  // Pre-warm audio URL whenever BGM selection changes so tapping Play is instantaneous
+  useEffect(() => {
+    let cancelled = false;
+    resolveCurrentAudioUrl()
+      .then((url) => {
+        if (cancelled) return;
+        const audioEl = audioElRef.current;
+        if (!audioEl) return;
+        if (!url) {
+          stopLiveAudio();
+          currentAudioUrlRef.current = '';
+          audioEl.removeAttribute('src');
           return;
         }
+        if (currentAudioUrlRef.current !== url) {
+          currentAudioUrlRef.current = url;
+          audioEl.src = url;
+          audioEl.load();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [resolveCurrentAudioUrl, stopLiveAudio]);
+
+  // Start native <audio> playback synchronized to timelineSec
+  const startLiveAudioAt = useCallback(
+    async (timelineSec: number) => {
+      audioReqIdRef.current += 1;
+      const reqId = audioReqIdRef.current;
+      const audioEl = audioElRef.current;
+      if (!audioEl) return;
+
+      if (isMuted || settings.bgmPreset === 'none' || settings.bgmVolume <= 0.001) {
+        intentionalPauseRef.current = true;
+        if (!audioEl.paused) audioEl.pause();
+        return;
       }
 
-      // Abort if another start/stop occurred while rendering the preset buffer
-      if (!buf || reqId !== audioReqIdRef.current) return;
+      ensurePlaybackAudioSession();
+
+      let url: string | null = null;
+      try {
+        url = await resolveCurrentAudioUrl();
+      } catch {
+        return;
+      }
+      if (!url || reqId !== audioReqIdRef.current) return;
 
       try {
-        if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-          const AudioCtx =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          audioCtxRef.current = new AudioCtx();
-        }
-        const ctx = audioCtxRef.current;
-        if (ctx.state === 'suspended') {
-          await ctx.resume();
+        if (currentAudioUrlRef.current !== url || audioEl.src !== url) {
+          currentAudioUrlRef.current = url;
+          audioEl.src = url;
+          audioEl.load();
         }
 
-        if (reqId !== audioReqIdRef.current) return;
+        audioEl.loop = true;
+        audioEl.muted = false;
+        // Note: on iOS Safari audioEl.volume is hardware-controlled (read-only), safe to wrap
+        try {
+          audioEl.volume = Math.max(0, Math.min(1, settings.bgmVolume));
+        } catch {
+          // Ignore on read-only platforms
+        }
 
-        const source = ctx.createBufferSource();
-        source.buffer = buf;
-        source.loop = true;
+        const applyOffset = () => {
+          if (Number.isFinite(audioEl.duration) && audioEl.duration > 0.1) {
+            const targetOffset = timelineSec % audioEl.duration;
+            if (Math.abs(audioEl.currentTime - targetOffset) > 0.25) {
+              try {
+                audioEl.currentTime = targetOffset;
+              } catch {
+                // Ignore seek while buffering
+              }
+            }
+          }
+        };
 
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(isMuted ? 0 : settings.bgmVolume, ctx.currentTime);
+        if (audioEl.readyState >= 1) {
+          applyOffset();
+        } else {
+          audioEl.addEventListener('loadedmetadata', applyOffset, { once: true });
+        }
 
-        source.connect(gain);
-        gain.connect(ctx.destination);
-
-        const offset = buf.duration > 0 ? timelineSec % buf.duration : 0;
-        source.start(0, offset);
-
-        audioSourceRef.current = source;
-        audioGainRef.current = gain;
+        intentionalPauseRef.current = false;
+        await audioEl.play();
       } catch {
         // Browser autoplay policy before first user gesture: video preview still plays cleanly
       }
     },
-    [isMuted, settings.bgmPreset, settings.bgmVolume, settings.customBgmBuffer, stopLiveAudio]
+    [isMuted, settings.bgmPreset, settings.bgmVolume, resolveCurrentAudioUrl]
   );
 
-  // Sync live audio gain on mute or volume change
+  // Sync mute & volume on <audio> without restarting playback
   useEffect(() => {
-    if (audioGainRef.current && audioCtxRef.current) {
-      audioGainRef.current.gain.setTargetAtTime(
-        isMuted ? 0 : settings.bgmVolume,
-        audioCtxRef.current.currentTime,
-        0.04
-      );
+    const audioEl = audioElRef.current;
+    if (!audioEl) return;
+    const shouldMute = isMuted || settings.bgmPreset === 'none' || settings.bgmVolume <= 0.001;
+    audioEl.muted = shouldMute;
+    try {
+      audioEl.volume = Math.max(0, Math.min(1, settings.bgmVolume));
+    } catch {
+      // Ignore on iOS read-only volume
     }
-  }, [isMuted, settings.bgmVolume]);
+    if (!shouldMute && isPlaying && audioEl.paused && segments.length > 0) {
+      startLiveAudioAt(currentTimeRef.current);
+    } else if (shouldMute && !audioEl.paused) {
+      intentionalPauseRef.current = true;
+      audioEl.pause();
+    }
+  }, [isMuted, settings.bgmPreset, settings.bgmVolume, isPlaying, segments.length, startLiveAudioAt]);
 
-  // Restart audio immediately whenever play state or BGM preset/custom buffer changes
+  // Recover smoothly when AirPods / Bluetooth audio output disconnects or changes route
+  useEffect(() => {
+    const audioEl = audioElRef.current;
+    if (!audioEl) return;
+
+    const handleHardwarePause = () => {
+      if (intentionalPauseRef.current || !isPlayingRef.current) return;
+      // iOS pauses <audio> automatically when AirPods are removed/disconnected.
+      // Try gentle handoff to the iPhone speaker; if OS blocks auto-resume, sync UI to paused
+      // so a single tap immediately plays loudly on the speaker instead of silently advancing.
+      setTimeout(() => {
+        if (!isPlayingRef.current || intentionalPauseRef.current) return;
+        ensurePlaybackAudioSession();
+        audioEl.play().catch(() => {
+          if (isPlayingRef.current) {
+            onPlayingChange(false);
+          }
+        });
+      }, 280);
+    };
+
+    const handleDeviceChange = () => {
+      ensurePlaybackAudioSession();
+      if (isPlayingRef.current && !isMuted && settings.bgmPreset !== 'none' && audioEl.paused) {
+        audioEl.play().catch(() => {});
+      }
+    };
+
+    audioEl.addEventListener('pause', handleHardwarePause);
+    navigator.mediaDevices?.addEventListener?.('devicechange', handleDeviceChange);
+
+    return () => {
+      audioEl.removeEventListener('pause', handleHardwarePause);
+      navigator.mediaDevices?.removeEventListener?.('devicechange', handleDeviceChange);
+    };
+  }, [isMuted, settings.bgmPreset, onPlayingChange]);
+
+  // Start or stop audio when play state or BGM preset/custom URL changes
   useEffect(() => {
     if (isPlaying && segments.length > 0) {
       startLiveAudioAt(currentTimeRef.current);
@@ -153,7 +252,7 @@ export function PreviewStage({
     return () => {
       stopLiveAudio();
     };
-  }, [isPlaying, settings.bgmPreset, settings.customBgmBuffer, segments.length, startLiveAudioAt, stopLiveAudio]);
+  }, [isPlaying, settings.bgmPreset, settings.customBgmUrl, segments.length, startLiveAudioAt, stopLiveAudio]);
 
   // Pause all HTMLVideoElements when paused or unmounted
   const pauseAllClipVideos = useCallback(() => {
@@ -177,7 +276,6 @@ export function PreviewStage({
           const p = vid.play();
           if (p && typeof p.then === 'function') {
             p.then(() => {
-              // Pause inactive clips after unlocking
               const t = currentTimeRef.current;
               if (t < seg.startTime || t >= seg.endTime) {
                 vid.pause();
@@ -209,9 +307,7 @@ export function PreviewStage({
 
             if (playingVideos) {
               if (vid.paused) {
-                // Attempt native playback first
                 vid.play().catch(() => {});
-                // Fallback frame stepping if autoplay is still suspended (never freeze on frame 0!)
                 if (!vid.seeking && Math.abs(vid.currentTime - targetT) > 0.06) {
                   try {
                     vid.currentTime = targetT;
@@ -318,14 +414,6 @@ export function PreviewStage({
     };
   }, [isPlaying, totalDuration, drawAt, pauseAllClipVideos, startLiveAudioAt]);
 
-  // Cleanup audio context on unmount
-  useEffect(() => {
-    return () => {
-      stopLiveAudio();
-      audioCtxRef.current?.close().catch(() => {});
-    };
-  }, [stopLiveAudio]);
-
   const handleScrub = (nextTime: number) => {
     const clamped = Math.max(0, Math.min(nextTime, Math.max(totalDuration - 0.01, 0)));
     currentTimeRef.current = clamped;
@@ -338,23 +426,41 @@ export function PreviewStage({
 
   const handleTogglePlay = () => {
     if (!isPlaying) {
+      ensurePlaybackAudioSession();
       unlockClipVideos();
+      startLiveAudioAt(currentTimeRef.current);
     }
     onTogglePlay();
   };
 
   const handleRestart = () => {
+    ensurePlaybackAudioSession();
     unlockClipVideos();
     handleScrub(0);
+    startLiveAudioAt(0);
     if (!isPlaying) {
       onPlayingChange(true);
     }
+  };
+
+  const handleToggleMute = () => {
+    ensurePlaybackAudioSession();
+    setIsMuted((prev) => {
+      const next = !prev;
+      if (!next && isPlaying) {
+        setTimeout(() => startLiveAudioAt(currentTimeRef.current), 0);
+      }
+      return next;
+    });
   };
 
   const progressPct = totalDuration > 0 ? Math.min(100, (displayTime / totalDuration) * 100) : 0;
 
   return (
     <div className="w-full h-full flex flex-col justify-between p-3 sm:p-5 gap-3 overflow-hidden">
+      {/* Mounted native <audio> element for iOS Media Playback channel (AirPods + built-in speaker) */}
+      <audio ref={audioElRef} loop playsInline preload="auto" className="hidden" />
+
       {/* Top Floating Quick Controls: Aspect Ratio + Overlay Transition */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         {/* Aspect Ratio Live Switcher */}
@@ -521,7 +627,7 @@ export function PreviewStage({
             <button
               id="transport-mute-btn"
               type="button"
-              onClick={() => setIsMuted((m) => !m)}
+              onClick={handleToggleMute}
               className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-white/[0.08] flex items-center justify-center transition-colors cursor-pointer"
               title={isMuted ? '음소거 해제' : '음소거'}
             >

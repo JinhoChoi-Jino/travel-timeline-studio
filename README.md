@@ -10,7 +10,7 @@ Google Photos와 로컬 여행 사진·동영상을 촬영 시간순으로 자�
   - Google Identity Services(GIS) 토큰 클라이언트(`VITE_GOOGLE_CLIENT_ID`)
   - **Google Photos Picker API**: 세션 생성 → 선택 팝업 → 폴링(`mediaItemsSet`) → `Authorization: Bearer` Blob fetch로 CORS 없이 미디어 로드
   - **Google Drive API v3**: 루트의 `Travel_Timeline_Videos` 폴더 자동 확인/생성 후 `YYYYMMDD_여행타임라인.mp4` 멀티파트 업로드 및 바로 열기(`webViewLink`) 제공
-  - Client ID 없이도 **로컬 파일 업로드 및 도쿄·교토 데모 모드** 즉시 사용 가능
+  - Client ID 없이도 **로컬 파일 업로드 모드**로 전체 편집 및 MP4 내보내기 가능
 - **미디어 포맷 & 메타데이터**
   - `.jpg`, `.png`, `.webp`, 아이폰 `.heic`(업로드 즉시 `heic2any`로 JPEG 자동 변환), `.mp4`, `.mov` 지원
   - `exifr`로 `DateTimeOriginal` 및 GPS 위도/경도 추출 (HEIC 변환 전 원본에서 추출)

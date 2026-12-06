@@ -70,7 +70,7 @@ export function disposeClipMedia(clip: MediaClip): void {
       // Non-fatal
     }
   }
-  if (clip.source !== 'demo' && clip.objectUrl.startsWith('blob:')) {
+  if (clip.objectUrl.startsWith('blob:')) {
     URL.revokeObjectURL(clip.objectUrl);
   }
 }

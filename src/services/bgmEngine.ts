@@ -34,6 +34,23 @@ export const BGM_PRESETS: BgmPresetMeta[] = [
 
 const SAMPLE_RATE = 48000;
 const renderedPresetCache = new Map<string, AudioBuffer>();
+const renderedPresetUrlCache = new Map<string, string>();
+
+/**
+ * Configure Safari 17+ / iOS WebKit AudioSession to 'playback' so BGM plays
+ * through the iPhone built-in speaker even when the hardware Silent Switch is ON
+ * and recovers cleanly when AirPods/Bluetooth devices disconnect.
+ */
+export function ensurePlaybackAudioSession(): void {
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Non-fatal on browsers without AudioSession API
+  }
+}
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -535,3 +552,23 @@ export function audioBufferToWavBytes(buffer: AudioBuffer): Uint8Array {
 
   return new Uint8Array(out);
 }
+
+/**
+ * Return a cached WAV Blob URL for the requested BGM preset so live preview can
+ * play via a native <audio> element (uses iOS Media Playback channel -> plays on
+ * both AirPods and iPhone speaker even in Silent Mode).
+ */
+export async function getPresetAudioUrl(
+  presetId: Exclude<BgmPresetId, 'custom' | 'none'>
+): Promise<string> {
+  const cached = renderedPresetUrlCache.get(presetId);
+  if (cached) return cached;
+
+  const buffer = await getPresetAudioBuffer(presetId);
+  const wavBytes = audioBufferToWavBytes(buffer);
+  const blob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
+  const url = URL.createObjectURL(blob);
+  renderedPresetUrlCache.set(presetId, url);
+  return url;
+}
+

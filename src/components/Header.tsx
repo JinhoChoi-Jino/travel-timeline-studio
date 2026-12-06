@@ -6,7 +6,6 @@ import {
   LogIn,
   LogOut,
   Settings2,
-  Sparkles,
   Upload,
 } from 'lucide-react';
 import type { GoogleAuthState } from '../types/timeline';
@@ -20,7 +19,6 @@ interface HeaderProps {
   onGoogleSignIn: () => void;
   onGoogleSignOut: () => void;
   onOpenGoogleConfig: () => void;
-  onLoadDemo: () => void;
   onOpenExport: () => void;
 }
 
@@ -33,7 +31,6 @@ export function Header({
   onGoogleSignIn,
   onGoogleSignOut,
   onOpenGoogleConfig,
-  onLoadDemo,
   onOpenExport,
 }: HeaderProps) {
   const isSignedIn = Boolean(auth.accessToken && auth.expiresAt && auth.expiresAt > Date.now());
@@ -57,19 +54,6 @@ export function Header({
 
       {/* Actions */}
       <div className="flex items-center gap-2">
-        {clipCount === 0 && (
-          <button
-            id="header-demo-btn"
-            type="button"
-            onClick={onLoadDemo}
-            disabled={isBusy}
-            className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-amber-300 bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/20 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>데모 체험</span>
-          </button>
-        )}
-
         <button
           id="header-local-upload-btn"
           type="button"
@@ -130,7 +114,7 @@ export function Header({
           title="Google Client ID 및 Cloudflare Worker CORS 프록시 설정"
         >
           <Settings2 className="w-3.5 h-3.5" />
-          {!auth.isConfigured && <span className="hidden lg:inline">로컬 · 데모 모드</span>}
+          {!auth.isConfigured && <span className="hidden lg:inline">API 설정</span>}
         </button>
 
         <div className="w-px h-5 bg-white/[0.08] mx-0.5 hidden sm:block" />
