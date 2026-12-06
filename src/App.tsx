@@ -8,9 +8,11 @@ import type {
   TransitionStyle,
 } from './types/timeline';
 import {
+  getCorsProxyUrl,
   getGoogleClientId,
   requestGoogleAccessToken,
   revokeGoogleToken,
+  saveRuntimeCorsProxyUrl,
   saveRuntimeGoogleClientId,
 } from './services/googleAuth';
 import { pickFromGooglePhotos } from './services/googlePhotos';
@@ -47,6 +49,7 @@ export function App() {
       expiresAt: null,
     };
   });
+  const [corsProxyUrl, setCorsProxyUrl] = useState<string>(() => getCorsProxyUrl());
 
   // Timeline Clips & Settings
   const [clips, setClips] = useState<MediaClip[]>([]);
@@ -165,17 +168,26 @@ export function App() {
     showToast('info', 'Google 계정 연결이 해제되었습니다.');
   };
 
-  const handleSaveClientId = (newId: string) => {
-    saveRuntimeGoogleClientId(newId);
-    setAuth({
-      isConfigured: Boolean(newId),
-      clientId: newId,
-      accessToken: null,
-      expiresAt: null,
-    });
+  const handleSaveGoogleConfig = (newClientId: string, newProxyUrl: string) => {
+    const clientChanged = newClientId !== auth.clientId;
+    saveRuntimeGoogleClientId(newClientId);
+    saveRuntimeCorsProxyUrl(newProxyUrl);
+    setCorsProxyUrl(newProxyUrl);
+    if (clientChanged) {
+      setAuth({
+        isConfigured: Boolean(newClientId),
+        clientId: newClientId,
+        accessToken: null,
+        expiresAt: null,
+      });
+    }
     showToast(
       'success',
-      newId ? 'Google Client ID가 저장되었습니다.' : 'Client ID가 초기화되었습니다 (로컬/데모 모드).'
+      newProxyUrl
+        ? 'Google API 및 Cloudflare Worker 프록시 설정이 저장되었습니다.'
+        : newClientId
+          ? 'Google Client ID가 저장되었습니다.'
+          : '설정이 초기화되었습니다 (로컬/데모 모드).'
     );
   };
 
@@ -662,11 +674,12 @@ export function App() {
         onEnsureGoogleToken={ensureGoogleToken}
       />
 
-      {/* Google OAuth Client ID Config Modal */}
+      {/* Google OAuth & Cloudflare CORS Proxy Config Modal */}
       <GoogleConfigModal
         isOpen={isGoogleConfigOpen}
         currentClientId={auth.clientId}
-        onSaveClientId={handleSaveClientId}
+        currentCorsProxyUrl={corsProxyUrl}
+        onSaveConfig={handleSaveGoogleConfig}
         onClose={() => setIsGoogleConfigOpen(false)}
       />
     </div>

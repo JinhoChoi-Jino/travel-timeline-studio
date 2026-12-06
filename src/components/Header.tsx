@@ -120,18 +120,18 @@ export function Header({
             <LogIn className="w-3.5 h-3.5 text-zinc-400" />
             <span>Google 로그인</span>
           </button>
-        ) : (
-          <button
-            id="header-google-config-btn"
-            type="button"
-            onClick={onOpenGoogleConfig}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 bg-zinc-900/60 hover:bg-zinc-800 border border-white/[0.07] transition-colors cursor-pointer"
-            title="Google OAuth Client ID 설정 (미설정 시 데모/로컬 모드 사용 가능)"
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">로컬 · 데모 모드</span>
-          </button>
-        )}
+        ) : null}
+
+        <button
+          id="header-google-config-btn"
+          type="button"
+          onClick={onOpenGoogleConfig}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 bg-zinc-900/60 hover:bg-zinc-800 border border-white/[0.07] transition-colors cursor-pointer"
+          title="Google Client ID 및 Cloudflare Worker CORS 프록시 설정"
+        >
+          <Settings2 className="w-3.5 h-3.5" />
+          {!auth.isConfigured && <span className="hidden lg:inline">로컬 · 데모 모드</span>}
+        </button>
 
         <div className="w-px h-5 bg-white/[0.08] mx-0.5 hidden sm:block" />
 

@@ -5,6 +5,7 @@ import {
   loadImageElement,
   prepareVideoFromBlob,
 } from './mediaProcessor';
+import { getCorsProxyUrl } from './googleAuth';
 import { reverseGeocode } from './geocoding';
 
 const PHOTOS_PICKER_API = 'https://photospicker.googleapis.com/v1';
@@ -57,20 +58,40 @@ function parseDurationMs(durationStr?: string, fallbackMs = 3000): number {
   return Math.min(Math.max(ms, 2000), 8000);
 }
 
+function buildProxiedUrl(proxyBase: string, targetUrl: string): string {
+  const trimmed = proxyBase.trim().replace(/\/+$/, '');
+  const sep = trimmed.includes('?') ? '&' : '?';
+  return `${trimmed}${sep}url=${encodeURIComponent(targetUrl)}`;
+}
+
 /**
- * Try fetching a Google Photos Picker API video binary.
- * Note: In pure client-side SPAs, `baseUrl=dv` redirects to `video-downloads.googleusercontent.com`
- * which can fail CORS on Safari ("Load failed") / Chrome ("Failed to fetch").
- * Tries `=dv` then direct MP4 stream suffixes (`=m22`, `=m18`). Returns null if blocked by CORS.
+ * Fetch a Google Photos Picker API video binary (`=dv`).
+ * - When `VITE_CORS_PROXY_URL` (or runtime proxy URL) is configured, routes through
+ *   `${proxyUrl}?url=${encodeURIComponent(videoUrl)}` forwarding `Authorization: Bearer <token>`
+ *   to bypass `video-downloads.googleusercontent.com` CORS redirect blocks.
+ * - Falls back to direct fetch if proxy is unset or fails; returns null so caller can fall back to still frame.
  */
 async function tryFetchGooglePhotosVideoBlob(
   baseUrl: string,
   accessToken: string,
   signal?: AbortSignal
 ): Promise<Blob | null> {
-  const candidates = [`${baseUrl}=dv`, `${baseUrl}=m22`, `${baseUrl}=m18`];
+  const proxyUrl = getCorsProxyUrl();
+  const videoCandidates = [`${baseUrl}=dv`, `${baseUrl}=m22`, `${baseUrl}=m18`];
 
-  for (const url of candidates) {
+  const requestUrls: string[] = [];
+  if (proxyUrl) {
+    // Primary: Cloudflare Worker CORS Proxy with =dv first
+    for (const vUrl of videoCandidates) {
+      requestUrls.push(buildProxiedUrl(proxyUrl, vUrl));
+    }
+  }
+  // Direct fallback if proxy is not configured or unavailable
+  for (const vUrl of videoCandidates) {
+    requestUrls.push(vUrl);
+  }
+
+  for (const url of requestUrls) {
     if (signal?.aborted) throw new Error('Google Photos 불러오기가 취소되었습니다.');
     try {
       const res = await fetch(url, {
@@ -81,8 +102,12 @@ async function tryFetchGooglePhotosVideoBlob(
       });
       if (!res.ok) continue;
       const blob = await res.blob();
-      // Reject HTML error pages or tiny empty payloads
-      if (blob.size > 1024 && !blob.type.startsWith('text/')) {
+      // Reject HTML/JSON error pages or tiny empty payloads
+      if (
+        blob.size > 1024 &&
+        !blob.type.startsWith('text/') &&
+        !blob.type.includes('application/json')
+      ) {
         return blob;
       }
     } catch (err) {

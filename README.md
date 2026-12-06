@@ -34,8 +34,18 @@ Google Photos와 로컬 여행 사진·동영상을 촬영 시간순으로 자�
      - `https://jinhochoi-jino.github.io`
      - `http://localhost:5173` (로컬 개발용)
 4. 발급된 Client ID 적용 (2가지 중 선택):
-   - **가장 간단한 방법**: 웹 앱 우측 상단 `로컬 · 데모 모드` 버튼 클릭 → Client ID 붙여넣기 후 저장
+   - **가장 간단한 방법**: 웹 앱 우측 상단 설정 아이콘(⚙) 클릭 → Client ID 붙여넣기 후 저장
    - **자동 빌드 적용**: GitHub 저장소 `Settings → Secrets and variables → Actions`에 `VITE_GOOGLE_CLIENT_ID` 시크릿 등록 후 재배포
+
+## Google Photos 동영상 CORS 프록시 (Cloudflare Worker)
+
+Google Photos Picker API 동영상(`=dv`)은 `video-downloads.googleusercontent.com` 리다이렉트 시 브라우저 CORS 헤더가 누락됩니다. 저장소에 포함된 초경량 프록시([worker/cors-proxy.js](./worker/cors-proxy.js))를 무료 Cloudflare Worker로 배포하면 Google Photos 동영상을 정지 프레임이 아닌 실제 움직이는 동영상 클립으로 바로 불러올 수 있습니다.
+
+1. [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages → Create Worker**
+2. `worker/cors-proxy.js` 파일 내용을 붙여넣고 **Deploy** 클릭 (`*.googleusercontent.com` 도메인만 허용하는 화이트리스트 적용)
+3. 발급된 주소(예: `https://chronocut-cors-proxy.your-name.workers.dev`)를 적용:
+   - **웹 앱에서 바로 적용**: 상단 설정 아이콘(⚙) → `VITE_CORS_PROXY_URL` 입력 후 저장
+   - **자동 빌드 영구 적용**: GitHub 저장소 `Actions Secrets`에 `VITE_CORS_PROXY_URL` 등록 후 재배포
 
 ## 로컬 개발 실행
 

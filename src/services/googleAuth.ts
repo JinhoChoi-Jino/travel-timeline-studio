@@ -4,6 +4,7 @@ export const GOOGLE_OAUTH_SCOPES = [
 ].join(' ');
 
 const CLIENT_ID_STORAGE_KEY = 'chronocut_google_client_id';
+const CORS_PROXY_STORAGE_KEY = 'chronocut_cors_proxy_url';
 
 declare global {
   interface Window {
@@ -57,6 +58,30 @@ export function saveRuntimeGoogleClientId(clientId: string): void {
     }
   } catch {
     // Ignore storage quota / privacy mode errors
+  }
+}
+
+/** Resolve Cloudflare Worker CORS Proxy URL from VITE_CORS_PROXY_URL or optional local override */
+export function getCorsProxyUrl(): string {
+  const envUrl = (import.meta.env.VITE_CORS_PROXY_URL as string | undefined)?.trim() ?? '';
+  if (envUrl) return envUrl;
+  try {
+    return localStorage.getItem(CORS_PROXY_STORAGE_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveRuntimeCorsProxyUrl(proxyUrl: string): void {
+  try {
+    const trimmed = proxyUrl.trim();
+    if (trimmed) {
+      localStorage.setItem(CORS_PROXY_STORAGE_KEY, trimmed);
+    } else {
+      localStorage.removeItem(CORS_PROXY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
   }
 }
 

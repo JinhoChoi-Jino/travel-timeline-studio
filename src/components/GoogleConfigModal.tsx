@@ -1,26 +1,36 @@
-import { useState } from 'react';
-import { Check, KeyRound, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, Globe, KeyRound, ShieldCheck, X } from 'lucide-react';
 
 interface GoogleConfigModalProps {
   isOpen: boolean;
   currentClientId: string;
-  onSaveClientId: (clientId: string) => void;
+  currentCorsProxyUrl: string;
+  onSaveConfig: (clientId: string, corsProxyUrl: string) => void;
   onClose: () => void;
 }
 
 export function GoogleConfigModal({
   isOpen,
   currentClientId,
-  onSaveClientId,
+  currentCorsProxyUrl,
+  onSaveConfig,
   onClose,
 }: GoogleConfigModalProps) {
-  const [inputVal, setInputVal] = useState(currentClientId);
+  const [clientIdInput, setClientIdInput] = useState(currentClientId);
+  const [proxyUrlInput, setProxyUrlInput] = useState(currentCorsProxyUrl);
+
+  useEffect(() => {
+    if (isOpen) {
+      setClientIdInput(currentClientId);
+      setProxyUrlInput(currentCorsProxyUrl);
+    }
+  }, [isOpen, currentClientId, currentCorsProxyUrl]);
 
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveClientId(inputVal.trim());
+    onSaveConfig(clientIdInput.trim(), proxyUrlInput.trim());
     onClose();
   };
 
@@ -30,7 +40,7 @@ export function GoogleConfigModal({
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-amber-400" />
-            <h2 className="text-sm font-semibold text-zinc-100">Google OAuth Client ID 설정</h2>
+            <h2 className="text-sm font-semibold text-zinc-100">Google API &amp; 프록시 설정</h2>
           </div>
           <button
             type="button"
@@ -42,23 +52,36 @@ export function GoogleConfigModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <p className="text-xs text-zinc-400 leading-relaxed">
-            Google Photos 불러오기 및 Google Drive 직접 저장을 사용하려면 Google Cloud Console에서 발급한
-            웹 애플리케이션 OAuth 2.0 Client ID가 필요합니다.
-          </p>
-
           <div className="space-y-1.5">
             <label htmlFor="google-client-id-input" className="text-xs font-medium text-zinc-300 block">
-              Client ID (<code className="font-mono text-zinc-400">VITE_GOOGLE_CLIENT_ID</code>)
+              Google OAuth Client ID (<code className="font-mono text-zinc-400">VITE_GOOGLE_CLIENT_ID</code>)
             </label>
             <input
               id="google-client-id-input"
               type="text"
-              value={inputVal}
-              onChange={(e) => setInputVal(e.target.value)}
+              value={clientIdInput}
+              onChange={(e) => setClientIdInput(e.target.value)}
               placeholder="1234567890-abcdefg.apps.googleusercontent.com"
               className="w-full px-3 py-2 rounded-xl text-xs font-mono bg-zinc-950 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-600 outline-none"
             />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="cors-proxy-url-input" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-amber-400" />
+              <span>Cloudflare Worker 프록시 (<code className="font-mono text-zinc-400">VITE_CORS_PROXY_URL</code>)</span>
+            </label>
+            <input
+              id="cors-proxy-url-input"
+              type="url"
+              value={proxyUrlInput}
+              onChange={(e) => setProxyUrlInput(e.target.value)}
+              placeholder="https://chronocut-cors-proxy.your-name.workers.dev"
+              className="w-full px-3 py-2 rounded-xl text-xs font-mono bg-zinc-950 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-600 outline-none"
+            />
+            <p className="text-[11px] text-zinc-500 leading-relaxed">
+              선택 사항: 저장소의 <code className="font-mono text-zinc-400">worker/cors-proxy.js</code>를 Cloudflare Worker로 배포한 주소를 입력하면 Google Photos 동영상(<code className="font-mono text-zinc-400">=dv</code>)도 CORS 제한 없이 원본 영상 클립으로 바로 불러옵니다.
+            </p>
           </div>
 
           <div className="rounded-xl bg-zinc-900/90 border border-white/[0.07] p-3.5 space-y-1.5 text-[11px] text-zinc-400">
@@ -72,10 +95,6 @@ export function GoogleConfigModal({
               <li>Authorized JavaScript origins에 현재 도메인 등록 (<code className="font-mono text-[10px]">{window.location.origin}</code>)</li>
             </ul>
           </div>
-
-          <p className="text-[11px] text-zinc-500">
-            Client ID를 비워두어도 로컬 사진/동영상 업로드, HEIC 변환, 데모 체험, MP4 로컬 다운로드는 제한 없이 동작합니다.
-          </p>
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
