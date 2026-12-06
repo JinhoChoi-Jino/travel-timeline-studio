@@ -23,21 +23,30 @@ function drawCoverMedia(
   width: number,
   height: number,
   zoom: number,
-  alpha: number
+  alpha: number,
+  overrideSource?: CanvasImageSource
 ): void {
-  const el = clip.element;
-  if (!el) return;
+  const source: CanvasImageSource | undefined = overrideSource ?? clip.element;
+  if (!source) return;
 
   let srcW = clip.width;
   let srcH = clip.height;
-  if (el instanceof HTMLImageElement) {
-    if (!el.complete || el.naturalWidth === 0) return;
-    srcW = el.naturalWidth;
-    srcH = el.naturalHeight;
-  } else if (el instanceof HTMLVideoElement) {
-    if (el.readyState < 2 || el.videoWidth === 0) return;
-    srcW = el.videoWidth;
-    srcH = el.videoHeight;
+  if (source instanceof HTMLImageElement) {
+    if (!source.complete || source.naturalWidth === 0) return;
+    srcW = source.naturalWidth;
+    srcH = source.naturalHeight;
+  } else if (source instanceof HTMLVideoElement) {
+    if (source.readyState < 2 || source.videoWidth === 0) return;
+    srcW = source.videoWidth;
+    srcH = source.videoHeight;
+  } else if (source instanceof HTMLCanvasElement) {
+    if (source.width === 0 || source.height === 0) return;
+    srcW = source.width;
+    srcH = source.height;
+  } else if (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) {
+    if (source.width === 0 || source.height === 0) return;
+    srcW = source.width;
+    srcH = source.height;
   }
 
   const targetRatio = width / height;
@@ -58,7 +67,7 @@ function drawCoverMedia(
 
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
-  ctx.drawImage(el, dx, dy, drawW, drawH);
+  ctx.drawImage(source, dx, dy, drawW, drawH);
   ctx.restore();
 }
 
@@ -385,7 +394,8 @@ export function renderTimelineFrame(
   ctx: CanvasRenderingContext2D,
   segments: ClipSegment[],
   settings: TimelineSettings,
-  timeSec: number
+  timeSec: number,
+  mediaOverrideMap?: ReadonlyMap<string, CanvasImageSource>
 ): ClipSegment | null {
   const spec = ASPECT_RATIO_SPECS[settings.aspectRatio];
   const width = ctx.canvas.width || spec.width;
@@ -425,10 +435,34 @@ export function renderTimelineFrame(
   if (prevSeg && localTime < crossfadeSec) {
     const blend = easeOutCubic(localTime / crossfadeSec);
     const prevZoom = prevSeg.clip.kind === 'photo' ? 1.055 : 1.0;
-    drawCoverMedia(ctx, prevSeg.clip, width, height, prevZoom, 1);
-    drawCoverMedia(ctx, seg.clip, width, height, currZoom, blend);
+    drawCoverMedia(
+      ctx,
+      prevSeg.clip,
+      width,
+      height,
+      prevZoom,
+      1,
+      mediaOverrideMap?.get(prevSeg.clip.id)
+    );
+    drawCoverMedia(
+      ctx,
+      seg.clip,
+      width,
+      height,
+      currZoom,
+      blend,
+      mediaOverrideMap?.get(seg.clip.id)
+    );
   } else {
-    drawCoverMedia(ctx, seg.clip, width, height, currZoom, 1);
+    drawCoverMedia(
+      ctx,
+      seg.clip,
+      width,
+      height,
+      currZoom,
+      1,
+      mediaOverrideMap?.get(seg.clip.id)
+    );
   }
 
   // Editorial vignette / contrast scrim

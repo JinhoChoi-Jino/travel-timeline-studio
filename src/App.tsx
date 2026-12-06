@@ -16,7 +16,11 @@ import {
   saveRuntimeGoogleClientId,
 } from './services/googleAuth';
 import { pickFromGooglePhotos } from './services/googlePhotos';
-import { disposeClipMedia, processLocalFiles } from './services/mediaProcessor';
+import {
+  disposeClipMedia,
+  processLocalFiles,
+  unlockVideosForExport,
+} from './services/mediaProcessor';
 import { decodeUploadedAudioFile } from './services/bgmEngine';
 import { computeTimelineSegments, sortClipsChronologically } from './utils/dateTime';
 import { Header } from './components/Header';
@@ -454,6 +458,7 @@ export function App() {
 
   const handleOpenExport = () => {
     setIsPlaying(false);
+    unlockVideosForExport(clips);
     setIsExportOpen(true);
   };
 

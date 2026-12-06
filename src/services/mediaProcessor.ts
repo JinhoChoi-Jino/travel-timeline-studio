@@ -31,11 +31,24 @@ const HIGHLIGHT_DURATION_SEC = 3.0;
 const QUICKTIME_EPOCH_OFFSET_SEC = 2082844800; // Seconds between 1904-01-01 and 1970-01-01
 
 let hiddenVideoHost: HTMLDivElement | null = null;
+let sharedProbeCanvas: HTMLCanvasElement | null = null;
+let sharedProbeCtx: CanvasRenderingContext2D | null = null;
+
+/** Detect Safari / iOS WebKit (including iOS Chrome/Firefox which all run WebKit) */
+export function isSafariBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  const isAppleMobile =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isDesktopSafari = /Safari/.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox|FxiOS/.test(ua);
+  return isAppleMobile || isDesktopSafari;
+}
 
 /**
- * Keep active <video> elements mounted inside a visually hidden off-screen DOM node.
- * iOS Safari / WebKit often refuses to fire loadeddata/seeked or decode frames on
- * detached off-DOM <video> elements.
+ * Keep active <video> elements mounted inside a non-occluded viewport DOM host.
+ * Safari / WebKit suspends hardware video frame rasterization (causing black drawImage frames!)
+ * when a <video> is off-DOM, outside viewport, or occluded behind z-index:-1 / opaque modals.
  */
 function getHiddenVideoHost(): HTMLDivElement {
   if (hiddenVideoHost && document.body.contains(hiddenVideoHost)) {
@@ -43,19 +56,95 @@ function getHiddenVideoHost(): HTMLDivElement {
   }
   const div = document.createElement('div');
   div.setAttribute('aria-hidden', 'true');
-  // Keep inside viewport bounds (not -9999px) so iOS Safari WebKit never suspends hardware video decoding
   div.style.position = 'fixed';
   div.style.right = '0px';
   div.style.bottom = '0px';
-  div.style.width = '2px';
-  div.style.height = '2px';
+  div.style.width = '32px';
+  div.style.height = '32px';
   div.style.overflow = 'hidden';
-  div.style.opacity = '0.02';
+  div.style.opacity = '0.004';
   div.style.pointerEvents = 'none';
-  div.style.zIndex = '-1';
+  div.style.zIndex = '9999';
   document.body.appendChild(div);
   hiddenVideoHost = div;
   return div;
+}
+
+export interface VideoPixelProbeResult {
+  hasAlpha: boolean;
+  maxRgb: number;
+  hasVisiblePixels: boolean;
+}
+
+/**
+ * Probe whether ctx.drawImage(video) actually paints decoded pixels right now.
+ * Catches Safari/WebKit black-frame & skipped-drawImage bugs in <0.1ms using a 16x16 canvas.
+ */
+export function probeVideoElementPixels(video: HTMLVideoElement): VideoPixelProbeResult {
+  if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+    return { hasAlpha: false, maxRgb: 0, hasVisiblePixels: false };
+  }
+  try {
+    if (!sharedProbeCanvas) {
+      sharedProbeCanvas = document.createElement('canvas');
+      sharedProbeCanvas.width = 16;
+      sharedProbeCanvas.height = 16;
+      sharedProbeCtx = sharedProbeCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    const ctx = sharedProbeCtx;
+    if (!ctx) return { hasAlpha: true, maxRgb: 255, hasVisiblePixels: true };
+
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.drawImage(video, 0, 0, 16, 16);
+    const data = ctx.getImageData(0, 0, 16, 16).data;
+
+    let hasAlpha = false;
+    let maxRgb = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a > 8) {
+        hasAlpha = true;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const m = r > g ? (r > b ? r : b) : g > b ? g : b;
+        if (m > maxRgb) maxRgb = m;
+        if (maxRgb > 16) break;
+      }
+    }
+    return { hasAlpha, maxRgb, hasVisiblePixels: hasAlpha && maxRgb > 6 };
+  } catch {
+    return { hasAlpha: true, maxRgb: 255, hasVisiblePixels: true };
+  }
+}
+
+/**
+ * Synchronously unlock all video clips inside a user gesture (e.g. clicking Export)
+ * so iOS/macOS Safari permits programmatic play/decode during MP4 encoding.
+ */
+export function unlockVideosForExport(clips: MediaClip[]): void {
+  for (const clip of clips) {
+    if (clip.kind === 'video' && clip.element instanceof HTMLVideoElement) {
+      const vid = clip.element;
+      vid.muted = true;
+      vid.defaultMuted = true;
+      vid.playsInline = true;
+      try {
+        const p = vid.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            try {
+              vid.pause();
+            } catch {
+              // Ignore
+            }
+          }).catch(() => {});
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }
 }
 
 /** Cleanly detach video element and revoke blob Object URL when a clip is deleted */
@@ -347,7 +436,10 @@ export function loadVideoElement(url: string): Promise<HTMLVideoElement> {
     video.playsInline = true;
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
-    video.preload = 'metadata';
+    video.preload = 'auto';
+    video.style.width = '32px';
+    video.style.height = '32px';
+    video.style.objectFit = 'cover';
 
     getHiddenVideoHost().appendChild(video);
 
@@ -423,26 +515,45 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
   return new Promise((resolve) => {
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0.1;
     const clamped = Math.max(0, Math.min(timeSec, Math.max(dur - 0.04, 0)));
-    if (Math.abs(video.currentTime - clamped) < 0.02 && video.readyState >= 2) {
-      resolve();
-      return;
-    }
 
     let done = false;
     const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      video.removeEventListener('seeked', finish);
-      video.removeEventListener('loadeddata', finish);
-      resolve();
+      video.removeEventListener('seeked', onSeekOrData);
+      video.removeEventListener('loadeddata', onSeekOrData);
+      video.removeEventListener('canplay', onSeekOrData);
+      if (isSafariBrowser() && typeof requestAnimationFrame === 'function') {
+        // Give WebKit one compositor tick to upload the decoded CVPixelBuffer for drawImage
+        requestAnimationFrame(() => resolve());
+      } else {
+        resolve();
+      }
+    };
+
+    if (Math.abs(video.currentTime - clamped) < 0.015 && video.readyState >= 2) {
+      finish();
+      return;
+    }
+
+    const onSeekOrData = () => {
+      if (video.readyState >= 2 && !video.seeking) {
+        finish();
+      }
     };
 
     const timer = setTimeout(finish, timeoutMs);
-    video.addEventListener('seeked', finish, { once: true });
-    video.addEventListener('loadeddata', finish, { once: true });
+    video.addEventListener('seeked', onSeekOrData);
+    video.addEventListener('loadeddata', onSeekOrData);
+    video.addEventListener('canplay', onSeekOrData);
     try {
-      video.currentTime = clamped;
+      // If currentTime is already equal to clamped while readyState < 2, nudge slightly so Safari triggers frame decode
+      if (Math.abs(video.currentTime - clamped) < 0.002 && video.readyState < 2) {
+        video.currentTime = Math.min(dur - 0.02, clamped + 0.005);
+      } else {
+        video.currentTime = clamped;
+      }
     } catch {
       finish();
     }
@@ -640,15 +751,22 @@ export async function prepareVideoFromBlob(
   let wasTranscoded = false;
   let preTrimmedHighlight = false;
 
-  // Stage 1: For .MOV / quicktime blobs, wrap bytes as video/mp4 first (makes Chrome decode H.264 .MOV natively!)
-  if (isMovLike) {
-    const mp4TypedBlob = new Blob([blob], { type: 'video/mp4' });
-    loaded = await tryNative(mp4TypedBlob);
-  }
-
-  // Stage 2: Try original blob MIME as-is (handles native QuickTime on Safari or WebM)
-  if (!loaded) {
+  // Stage 1 & 2: On Safari, keep native QuickTime MIME first so AVFoundation uses the right demuxer;
+  // on Chrome/Firefox/Edge, normalize .MOV to video/mp4 first so H.264 .MOV decodes natively.
+  if (isSafariBrowser()) {
     loaded = await tryNative(blob);
+    if (!loaded && isMovLike) {
+      const mp4TypedBlob = new Blob([blob], { type: 'video/mp4' });
+      loaded = await tryNative(mp4TypedBlob);
+    }
+  } else {
+    if (isMovLike) {
+      const mp4TypedBlob = new Blob([blob], { type: 'video/mp4' });
+      loaded = await tryNative(mp4TypedBlob);
+    }
+    if (!loaded) {
+      loaded = await tryNative(blob);
+    }
   }
 
   // Stage 3: Automatic FFmpeg.wasm .MOV / HEVC -> H.264 MP4 fallback transcode
