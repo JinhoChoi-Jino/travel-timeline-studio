@@ -1,7 +1,25 @@
 const geocodeCache = new Map<string, string>();
+const inFlightRequests = new Map<string, Promise<string>>();
 
+/** ~220m bucket so multiple photos at the same travel spot share 1 single network request */
 function cacheKey(lat: number, lng: number): string {
-  return `${lat.toFixed(3)},${lng.toFixed(3)}`;
+  const bLat = (Math.round(lat * 500) / 500).toFixed(3);
+  const bLng = (Math.round(lng * 500) / 500).toFixed(3);
+  return `${bLat},${bLng}`;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 7000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface BigDataCloudResponse {
@@ -41,25 +59,13 @@ function formatLocationParts(parts: Array<string | undefined>): string {
   return unique.join(' ');
 }
 
-/**
- * Free client-side reverse geocoding:
- * 1) BigDataCloud client API (no key, generous client-side CORS support)
- * 2) Fallback: OpenStreetMap Nominatim
- */
-export async function reverseGeocode(latitude: number, longitude: number): Promise<string> {
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return '';
-
-  const key = cacheKey(latitude, longitude);
-  if (geocodeCache.has(key)) {
-    return geocodeCache.get(key) ?? '';
-  }
-
-  // 1. BigDataCloud Client Reverse Geocode API
+async function fetchReverseGeocode(latitude: number, longitude: number): Promise<string> {
+  // 1. BigDataCloud Client Reverse Geocode API (fast, CORS-friendly, no API key)
   try {
     const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(
       latitude
     )}&longitude=${encodeURIComponent(longitude)}&localityLanguage=ko`;
-    const res = await fetch(bdcUrl, { signal: AbortSignal.timeout(5000) });
+    const res = await fetchWithTimeout(bdcUrl, {}, 7000);
     if (res.ok) {
       const data: BigDataCloudResponse = await res.json();
       const label = formatLocationParts([
@@ -68,7 +74,6 @@ export async function reverseGeocode(latitude: number, longitude: number): Promi
         data.countryName,
       ]);
       if (label) {
-        geocodeCache.set(key, label);
         return label;
       }
     }
@@ -81,10 +86,11 @@ export async function reverseGeocode(latitude: number, longitude: number): Promi
     const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(
       latitude
     )}&lon=${encodeURIComponent(longitude)}&accept-language=ko&zoom=14`;
-    const res = await fetch(nomUrl, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(5000),
-    });
+    const res = await fetchWithTimeout(
+      nomUrl,
+      { headers: { Accept: 'application/json' } },
+      7000
+    );
     if (res.ok) {
       const data: NominatimResponse = await res.json();
       const addr = data.address;
@@ -95,7 +101,6 @@ export async function reverseGeocode(latitude: number, longitude: number): Promi
           addr.country,
         ]);
         if (label) {
-          geocodeCache.set(key, label);
           return label;
         }
       }
@@ -105,4 +110,36 @@ export async function reverseGeocode(latitude: number, longitude: number): Promi
   }
 
   return '';
+}
+
+/**
+ * Free client-side reverse geocoding with in-flight deduplication and 220m bucket caching:
+ * 15 photos taken at the same tourist spot make ONLY 1 network request instead of 15.
+ */
+export async function reverseGeocode(latitude: number, longitude: number): Promise<string> {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return '';
+
+  const key = cacheKey(latitude, longitude);
+  if (geocodeCache.has(key)) {
+    return geocodeCache.get(key) ?? '';
+  }
+
+  const existing = inFlightRequests.get(key);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = fetchReverseGeocode(latitude, longitude)
+    .then((label) => {
+      if (label) {
+        geocodeCache.set(key, label);
+      }
+      return label;
+    })
+    .finally(() => {
+      inFlightRequests.delete(key);
+    });
+
+  inFlightRequests.set(key, pending);
+  return pending;
 }

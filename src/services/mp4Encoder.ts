@@ -34,9 +34,10 @@ const H264_CODEC_CANDIDATES = [
   'avc1.42E01F', // Constrained Baseline Level 3.1 (720p24)
 ];
 
-// Cache FFmpeg WASM core Blob URLs across exports so CDN isn't re-fetched every time
+// Cache FFmpeg WASM core Blob URLs & persistent worker instance across exports
 let cachedFFmpegCoreURL: string | null = null;
 let cachedFFmpegWasmURL: string | null = null;
+let sharedFFmpegPromise: Promise<import('@ffmpeg/ffmpeg').FFmpeg> | null = null;
 
 async function findSupportedWebCodecsConfig(exportSpec: ExportSpec): Promise<{
   videoConfig: VideoEncoderConfig;
@@ -128,6 +129,28 @@ async function loadFFmpegInstance() {
     wasmURL: cachedFFmpegWasmURL,
   });
   return ffmpeg;
+}
+
+/** Get or pre-warm the shared persistent FFmpeg.wasm instance in the background */
+function getSharedFFmpegInstance(): Promise<import('@ffmpeg/ffmpeg').FFmpeg> {
+  if (!sharedFFmpegPromise) {
+    sharedFFmpegPromise = loadFFmpegInstance().catch((err) => {
+      sharedFFmpegPromise = null;
+      throw err;
+    });
+  }
+  return sharedFFmpegPromise;
+}
+
+function resetSharedFFmpegInstance(instance?: import('@ffmpeg/ffmpeg').FFmpeg): void {
+  sharedFFmpegPromise = null;
+  if (instance) {
+    try {
+      instance.terminate();
+    } catch {
+      // Ignore
+    }
+  }
 }
 
 /** Wait for WebKit/browser to present the next decoded video frame (rvfc or rAF) */
@@ -568,15 +591,17 @@ async function muxAudioWithFFmpeg(
     engine: 'webcodecs-ffmpeg-audio',
   });
 
-  const ffmpeg = await loadFFmpegInstance();
+  const ffmpeg = await getSharedFFmpegInstance();
   try {
     if (signal?.aborted) throw new Error('CANCELLED');
 
     const videoBytes = new Uint8Array(await videoOnlyMp4.arrayBuffer());
     const wavBytes = pcmAudioToWavBytes(pcmAudio);
 
-    await ffmpeg.writeFile('video.mp4', videoBytes);
-    await ffmpeg.writeFile('bgm.wav', wavBytes);
+    await Promise.all([
+      ffmpeg.writeFile('video.mp4', videoBytes),
+      ffmpeg.writeFile('bgm.wav', wavBytes),
+    ]);
 
     onProgress({
       stage: 'muxing',
@@ -615,6 +640,7 @@ async function muxAudioWithFFmpeg(
     ]);
 
     if (exitCode !== 0) {
+      resetSharedFFmpegInstance(ffmpeg);
       throw new Error(`FFmpeg AAC 합성 실패 (exit code ${exitCode})`);
     }
 
@@ -629,8 +655,18 @@ async function muxAudioWithFFmpeg(
     }
 
     return new Blob([mp4Bytes], { type: 'video/mp4' });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'CANCELLED') {
+      resetSharedFFmpegInstance(ffmpeg);
+    }
+    throw err;
   } finally {
-    ffmpeg.terminate();
+    // Clean up temporary MEMFS files while keeping WASM worker warm for future exports
+    await Promise.all([
+      ffmpeg.deleteFile('video.mp4').catch(() => {}),
+      ffmpeg.deleteFile('bgm.wav').catch(() => {}),
+      ffmpeg.deleteFile('output.mp4').catch(() => {}),
+    ]);
   }
 }
 
@@ -800,11 +836,11 @@ async function encodeWithWebCodecs(
       videoEncoder.encode(videoFrame, { keyFrame });
       videoFrame.close();
 
-      while (videoEncoder.encodeQueueSize > 8) {
-        await new Promise((r) => setTimeout(r, 5));
+      while (videoEncoder.encodeQueueSize > 12) {
+        await new Promise((r) => setTimeout(r, 2));
       }
 
-      if (frameIdx % 4 === 0 || frameIdx === totalFrames - 1) {
+      if (frameIdx % 8 === 0 || frameIdx === totalFrames - 1) {
         const pct = 10 + Math.round(((frameIdx + 1) / totalFrames) * (maxVideoPct - 10));
         lastProgressPct = pct;
         onProgress({
@@ -1007,7 +1043,7 @@ async function encodeWithFFmpeg(
 }
 
 /**
- * Main MP4 export entry point (720p lightweight default / 1080p HD, 24fps, sequential video capture):
+ * Main MP4 export entry point (720p lightweight default / 1080p HD, 24fps, deterministic paused video stepping):
  */
 export async function exportTimelineToMp4(
   segments: ClipSegment[],
@@ -1049,6 +1085,11 @@ export async function exportTimelineToMp4(
   let finalEngine: ExportEngine;
 
   if (webCodecs) {
+    // Pre-warm FFmpeg.wasm in parallel WHILE WebCodecs encodes video frames so AAC audio muxing is instant!
+    if (pcmAudio) {
+      getSharedFFmpegInstance().catch(() => {});
+    }
+
     try {
       const wcVideo = await encodeWithWebCodecs(
         segments,
