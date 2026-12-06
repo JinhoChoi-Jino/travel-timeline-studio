@@ -525,17 +525,25 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
       }
     };
 
-    if (Math.abs(video.currentTime - clamped) < 0.015 && video.readyState >= 2) {
+    if (Math.abs(video.currentTime - clamped) < 0.008 && video.readyState >= 2 && !video.seeking) {
       doneResolve();
       return;
     }
 
     let done = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let readyPoll: ReturnType<typeof setInterval> | null = null;
 
     const onSeekOrData = () => {
       if (video.readyState >= 2 && !video.seeking) {
         finish();
+      } else if (!video.seeking && readyPoll === null) {
+        // Safari sometimes transitions readyState from 1 -> 2 after seeked without re-firing canplay
+        readyPoll = setInterval(() => {
+          if (video.readyState >= 2) {
+            finish();
+          }
+        }, 16);
       }
     };
 
@@ -546,9 +554,14 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
         clearTimeout(timer);
         timer = null;
       }
+      if (readyPoll !== null) {
+        clearInterval(readyPoll);
+        readyPoll = null;
+      }
       video.removeEventListener('seeked', onSeekOrData);
       video.removeEventListener('loadeddata', onSeekOrData);
       video.removeEventListener('canplay', onSeekOrData);
+      video.removeEventListener('canplaythrough', onSeekOrData);
       doneResolve();
     };
 
@@ -556,6 +569,7 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
     video.addEventListener('seeked', onSeekOrData);
     video.addEventListener('loadeddata', onSeekOrData);
     video.addEventListener('canplay', onSeekOrData);
+    video.addEventListener('canplaythrough', onSeekOrData);
     try {
       // If currentTime is already equal to clamped while readyState < 2, nudge slightly so Safari triggers frame decode
       if (Math.abs(video.currentTime - clamped) < 0.002 && video.readyState < 2) {

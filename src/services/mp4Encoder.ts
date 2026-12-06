@@ -14,7 +14,6 @@ import {
 } from './bgmEngine';
 import { renderTimelineFrame } from './canvasRenderer';
 import {
-  isSafariBrowser,
   loadImageElement,
   probeVideoElementPixels,
   seekVideo,
@@ -241,34 +240,34 @@ async function decodeVideoSliceFramesWithFFmpeg(
 }
 
 /**
- * Universal, Safari-proof video frame capturer for MP4 export:
- * - Fast path (Chrome / Edge / Firefox / working Safari): seeks ONCE to `clipStartTime`, plays
- *   sequentially, and snapshots verified painted frames onto a reusable canvas.
- * - Real-pixel verification on every video cut: immediately catches Safari/WebKit black-screen or
- *   skipped-drawImage bugs (occluded video, unpresented CVPixelBuffer, 10-bit HDR/HEVC restriction).
- * - Automatic recovery: wakes WebKit via play()+rvfc, falls back to exact seek+rAF, and if native
- *   drawImage(video) STILL outputs black/blank pixels, automatically decodes that slice via FFmpeg.wasm!
- * - Crossfade safety: keeps the previous video clip's last verified frame in `mediaOverrideMap`
- *   so cut transitions never flicker black after the previous video pauses.
+ * Deterministic, Safari-proof video frame capturer for MP4 export:
+ * - Keeps `<video>` strictly PAUSED and steps deterministically to each exact `1/24s` frame
+ *   timestamp (`startOffset + localTime`). Because the video never free-runs in real time,
+ *   it can NEVER drift ahead, fast-forward, or rewind/repeat 0.5s loops regardless of device speed!
+ * - Verifies actual painted pixels ONCE on clip entry (+ frame 1) instead of stalling the GPU
+ *   with `getImageData` on every single frame — eliminating encoding lag while still catching
+ *   Safari/WebKit black-screen or HDR/HEVC drawImage failures immediately and seamlessly falling
+ *   back to `FFmpeg.wasm` 24fps slice decoding.
+ * - Snapshots the final frame of a video clip ONCE right before leaving it so crossfades into
+ *   the next cut stay silky smooth with zero flicker.
  */
 class UniversalVideoFrameStepper {
   readonly mediaOverrideMap = new Map<string, CanvasImageSource>();
 
-  private readonly safari = isSafariBrowser();
   private activeClipId: string | null = null;
   private activeVideo: HTMLVideoElement | null = null;
-  private isPlayingStream = false;
-  private consecutiveBlankFrames = 0;
+  private activeClipFrameIndex = 0;
+  private activeNativeVerified = false;
 
-  // Reusable per-clip snapshot canvas (keeps last verified non-blank frame + powers smooth crossfades)
-  private activeSnapshotCanvas: HTMLCanvasElement | null = null;
+  // Crossfade last-frame snapshot (captured ONCE when leaving a video segment)
   private prevClipId: string | null = null;
   private prevSnapshotCanvas: HTMLCanvasElement | null = null;
 
-  // On-demand FFmpeg slice-decoded JPEG Blobs (used ONLY if native drawImage(video) produces black frames)
+  // On-demand FFmpeg slice-decoded JPEG Blobs (used ONLY if native drawImage(video) outputs black/blank)
   private ffmpegSliceClipId: string | null = null;
   private ffmpegSliceBlobs: Blob[] = [];
   private currentSliceImgUrl: string | null = null;
+  private lastSliceImg: HTMLImageElement | null = null;
 
   private readonly exportSpec: ExportSpec;
   private readonly onStatus?: (message: string) => void;
@@ -280,27 +279,34 @@ class UniversalVideoFrameStepper {
     this.signal = signal;
   }
 
-  private snapshotVideoToCanvas(vid: HTMLVideoElement): HTMLCanvasElement | null {
-    const w = vid.videoWidth;
-    const h = vid.videoHeight;
-    if (w === 0 || h === 0) return null;
+  private capturePrevCrossfadeSnapshot(source: HTMLVideoElement | HTMLImageElement | null): void {
+    if (!source || !this.activeClipId) return;
+    const w = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
+    const h = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+    if (w === 0 || h === 0) return;
 
-    if (!this.activeSnapshotCanvas) {
-      this.activeSnapshotCanvas = document.createElement('canvas');
+    if (!this.prevSnapshotCanvas) {
+      this.prevSnapshotCanvas = document.createElement('canvas');
     }
-    // Cap snapshot dimensions to exportSpec max dimension to keep GPU copies fast
     const maxDim = Math.max(this.exportSpec.width, this.exportSpec.height);
     const scale = Math.min(1, maxDim / Math.max(w, h));
     const cw = Math.max(2, Math.round(w * scale));
     const ch = Math.max(2, Math.round(h * scale));
-    if (this.activeSnapshotCanvas.width !== cw || this.activeSnapshotCanvas.height !== ch) {
-      this.activeSnapshotCanvas.width = cw;
-      this.activeSnapshotCanvas.height = ch;
+    this.prevSnapshotCanvas.width = cw;
+    this.prevSnapshotCanvas.height = ch;
+    const pCtx = this.prevSnapshotCanvas.getContext('2d');
+    if (!pCtx) return;
+
+    try {
+      pCtx.drawImage(source, 0, 0, cw, ch);
+      if (this.prevClipId && this.prevClipId !== this.activeClipId) {
+        this.mediaOverrideMap.delete(this.prevClipId);
+      }
+      this.prevClipId = this.activeClipId;
+      this.mediaOverrideMap.set(this.prevClipId, this.prevSnapshotCanvas);
+    } catch {
+      // Ignore snapshot error
     }
-    const sCtx = this.activeSnapshotCanvas.getContext('2d');
-    if (!sCtx) return null;
-    sCtx.drawImage(vid, 0, 0, cw, ch);
-    return this.activeSnapshotCanvas;
   }
 
   private releaseSliceImageUrl(): void {
@@ -308,6 +314,7 @@ class UniversalVideoFrameStepper {
       URL.revokeObjectURL(this.currentSliceImgUrl);
       this.currentSliceImgUrl = null;
     }
+    this.lastSliceImg = null;
   }
 
   private async activateFfmpegSliceFallback(seg: ClipSegment): Promise<boolean> {
@@ -321,7 +328,6 @@ class UniversalVideoFrameStepper {
         // Ignore
       }
     }
-    this.isPlayingStream = false;
 
     try {
       const blobs = await decodeVideoSliceFramesWithFFmpeg(
@@ -357,22 +363,17 @@ class UniversalVideoFrameStepper {
       const img = await loadImageElement(nextUrl, 0);
       this.releaseSliceImageUrl();
       this.currentSliceImgUrl = nextUrl;
+      this.lastSliceImg = img;
       this.mediaOverrideMap.set(seg.clip.id, img);
-
-      // Keep snapshot canvas updated in case this clip crossfades into the next clip
-      if (!this.activeSnapshotCanvas) {
-        this.activeSnapshotCanvas = document.createElement('canvas');
-      }
-      this.activeSnapshotCanvas.width = img.naturalWidth;
-      this.activeSnapshotCanvas.height = img.naturalHeight;
-      const sCtx = this.activeSnapshotCanvas.getContext('2d');
-      sCtx?.drawImage(img, 0, 0);
     } catch {
       URL.revokeObjectURL(nextUrl);
     }
   }
 
-  /** Test if a native <video> genuinely paints visible pixels (distinguishing real fade-ins from Safari blackouts) */
+  /**
+   * Verify on clip entry that paused native `ctx.drawImage(video)` paints real pixels.
+   * Wakes WebKit hardware decoder briefly if uninitialized, then ALWAYS pauses back at `startOffset`.
+   */
   private async verifyNativeVideoPaints(
     vid: HTMLVideoElement,
     startOffset: number,
@@ -381,27 +382,29 @@ class UniversalVideoFrameStepper {
     let probe = probeVideoElementPixels(vid);
     if (probe.hasVisiblePixels) return true;
 
-    // Attempt 1: wake Safari WebKit hardware decoder with play() + requestVideoFrameCallback
+    // Attempt 1: briefly wake Safari WebKit hardware decoder, then pause immediately and seek back to exact startOffset
     try {
       vid.muted = true;
       vid.playsInline = true;
       await vid.play();
-      await waitForNextVideoFrame(vid, 650);
+      await waitForNextVideoFrame(vid, 550);
+      vid.pause();
+      await seekVideo(vid, startOffset, 900);
       probe = probeVideoElementPixels(vid);
       if (probe.hasVisiblePixels) {
-        this.isPlayingStream = !vid.paused;
         return true;
       }
     } catch {
-      // Autoplay blocked; proceed to seek probe
+      try {
+        vid.pause();
+      } catch {
+        // Ignore
+      }
     }
 
-    // Attempt 2: if alpha was drawn but RGB was pitch-black, test +0.35s to rule out a genuine black fade-in
+    // Attempt 2: if alpha was drawn but RGB was pitch-black, probe +0.35s to rule out a genuine black fade-in
     if (probe.hasAlpha && maxPlayable > startOffset + 0.35) {
-      const wasPlaying = !vid.paused;
-      if (wasPlaying) vid.pause();
       await seekVideo(vid, Math.min(maxPlayable, startOffset + 0.35), 900);
-      await waitForNextVideoFrame(vid, 220);
       const laterProbe = probeVideoElementPixels(vid);
       await seekVideo(vid, startOffset, 900);
       if (laterProbe.hasVisiblePixels) {
@@ -427,22 +430,9 @@ class UniversalVideoFrameStepper {
       }
     }
 
-    // Left previous video segment -> preserve its last good frame for smooth crossfade, then pause cleanly
+    // Left previous video segment -> snapshot its final frame ONCE for crossfade, then clean up
     if (this.activeClipId && (!activeSeg || activeSeg.clip.id !== this.activeClipId)) {
-      if (this.activeSnapshotCanvas && this.activeSnapshotCanvas.width > 0) {
-        if (!this.prevSnapshotCanvas) {
-          this.prevSnapshotCanvas = document.createElement('canvas');
-        }
-        this.prevSnapshotCanvas.width = this.activeSnapshotCanvas.width;
-        this.prevSnapshotCanvas.height = this.activeSnapshotCanvas.height;
-        const pCtx = this.prevSnapshotCanvas.getContext('2d');
-        pCtx?.drawImage(this.activeSnapshotCanvas, 0, 0);
-        if (this.prevClipId && this.prevClipId !== this.activeClipId) {
-          this.mediaOverrideMap.delete(this.prevClipId);
-        }
-        this.prevClipId = this.activeClipId;
-        this.mediaOverrideMap.set(this.prevClipId, this.prevSnapshotCanvas);
-      }
+      this.capturePrevCrossfadeSnapshot(this.lastSliceImg ?? this.activeVideo);
       this.pauseActive(false);
     }
 
@@ -456,7 +446,7 @@ class UniversalVideoFrameStepper {
     const maxPlayable = Math.max((vid.duration || 0.1) - 0.04, 0);
     const targetT = Math.min(startOffset + localTime, maxPlayable);
 
-    // Already using FFmpeg slice fallback for this clip -> serve crisp decoded frame directly
+    // Already using FFmpeg slice fallback for this clip -> serve crisp monotonic 24fps frame directly
     if (this.ffmpegSliceClipId === activeSeg.clip.id && this.ffmpegSliceBlobs.length > 0) {
       await this.applyFfmpegSliceFrame(activeSeg, localTime);
       return;
@@ -466,17 +456,24 @@ class UniversalVideoFrameStepper {
     if (this.activeClipId !== activeSeg.clip.id) {
       this.activeClipId = activeSeg.clip.id;
       this.activeVideo = vid;
-      this.isPlayingStream = false;
-      this.consecutiveBlankFrames = 0;
+      this.activeClipFrameIndex = 0;
+      this.activeNativeVerified = false;
 
+      // Always keep video strictly PAUSED so its internal clock NEVER drifts or repeats
+      if (!vid.paused) {
+        try {
+          vid.pause();
+        } catch {
+          // Ignore
+        }
+      }
       vid.muted = true;
       vid.defaultMuted = true;
       vid.playsInline = true;
-      vid.playbackRate = 1.0;
 
       await seekVideo(vid, targetT, 1200);
 
-      // Verify native drawImage(video) genuinely paints pixels (catches Safari blackouts immediately!)
+      // Verify native drawImage(video) paints visible pixels (catches Safari blackouts immediately!)
       const nativeOk = await this.verifyNativeVideoPaints(vid, startOffset, maxPlayable);
       if (!nativeOk) {
         const sliced = await this.activateFfmpegSliceFallback(activeSeg);
@@ -486,88 +483,43 @@ class UniversalVideoFrameStepper {
         }
       }
 
-      // Start sequential stream if not already playing
-      if (vid.paused) {
+      // Ensure video stays strictly paused at frame 0; draw directly from `vid` (no extra copy!)
+      if (!vid.paused) {
         try {
-          await vid.play();
-          this.isPlayingStream = !vid.paused;
+          vid.pause();
         } catch {
-          this.isPlayingStream = false;
+          // Ignore
         }
-      } else {
-        this.isPlayingStream = true;
       }
-
-      // Capture verified initial frame snapshot
-      const snap = this.snapshotVideoToCanvas(vid);
-      if (snap) {
-        this.mediaOverrideMap.set(activeSeg.clip.id, snap);
-      }
+      this.mediaOverrideMap.delete(activeSeg.clip.id);
       return;
     }
 
-    // Already inside active video segment -> advance to `targetT`
-    if (this.isPlayingStream && !vid.paused && !vid.ended) {
-      const diff = targetT - vid.currentTime;
-      if (diff > 0.015 && diff < 0.45) {
-        const deadline = performance.now() + Math.min(320, Math.ceil(diff * 1000) + 80);
-        while (vid.currentTime < targetT - 0.012 && !vid.paused && !vid.ended) {
-          if (performance.now() >= deadline) break;
-          if (this.safari) {
-            await waitForNextVideoFrame(vid, 60);
-          } else {
-            await new Promise((r) => setTimeout(r, 8));
-          }
-        }
-      } else if (diff >= 0.45 || diff < -0.45) {
-        // Drifted too far -> resync with exact seek
-        await seekVideo(vid, targetT, 800);
-      }
-    } else {
-      await seekVideo(vid, targetT, 800);
-    }
-
-    // Verify pixels before painting so Safari NEVER outputs a blank/black frame mid-clip
-    const probe = probeVideoElementPixels(vid);
-    if (probe.hasVisiblePixels || (probe.hasAlpha && this.consecutiveBlankFrames === 0 && probe.maxRgb > 0)) {
-      this.consecutiveBlankFrames = 0;
-      const snap = this.snapshotVideoToCanvas(vid);
-      if (snap) {
-        this.mediaOverrideMap.set(activeSeg.clip.id, snap);
-      }
-      return;
-    }
-
-    // Mid-clip blank/black detected: try single exact seek recovery first
-    this.consecutiveBlankFrames++;
+    // Subsequent frames inside active video segment -> deterministic forward seek on paused <video>
+    this.activeClipFrameIndex++;
     if (!vid.paused) {
       try {
         vid.pause();
       } catch {
         // Ignore
       }
-      this.isPlayingStream = false;
     }
-    await seekVideo(vid, targetT, 800);
-    const retryProbe = probeVideoElementPixels(vid);
-    if (retryProbe.hasVisiblePixels) {
-      this.consecutiveBlankFrames = 0;
-      const snap = this.snapshotVideoToCanvas(vid);
-      if (snap) {
-        this.mediaOverrideMap.set(activeSeg.clip.id, snap);
-      }
-      return;
-    }
+    await seekVideo(vid, targetT, 700);
 
-    // If Safari persistently yields blank/black mid-clip (3+ frames), switch seamlessly to FFmpeg slice decode!
-    if (this.consecutiveBlankFrames >= 3) {
-      const sliced = await this.activateFfmpegSliceFallback(activeSeg);
-      if (sliced) {
-        await this.applyFfmpegSliceFrame(activeSeg, localTime);
-        return;
+    // Double-check pixels ONCE on frame 1 (confirms paused seeking updates Safari's canvas texture cleanly)
+    if (!this.activeNativeVerified && this.activeClipFrameIndex === 1) {
+      const probe = probeVideoElementPixels(vid);
+      if (probe.hasVisiblePixels || (probe.hasAlpha && probe.maxRgb > 0)) {
+        this.activeNativeVerified = true;
+      } else {
+        // Paused seek produced blank/black on Safari -> switch seamlessly to FFmpeg 24fps slice decode!
+        const sliced = await this.activateFfmpegSliceFallback(activeSeg);
+        if (sliced) {
+          await this.applyFfmpegSliceFrame(activeSeg, localTime);
+          return;
+        }
       }
     }
-    // Otherwise keep the previous valid snapshot in mediaOverrideMap (never flash black!)
   }
 
   pauseActive(clearAll = true): void {
@@ -578,13 +530,16 @@ class UniversalVideoFrameStepper {
         // Ignore pause error
       }
     }
+    if (this.activeClipId && this.activeClipId !== this.prevClipId) {
+      this.mediaOverrideMap.delete(this.activeClipId);
+    }
     this.releaseSliceImageUrl();
     this.ffmpegSliceClipId = null;
     this.ffmpegSliceBlobs = [];
     this.activeClipId = null;
     this.activeVideo = null;
-    this.isPlayingStream = false;
-    this.consecutiveBlankFrames = 0;
+    this.activeClipFrameIndex = 0;
+    this.activeNativeVerified = false;
 
     if (clearAll) {
       this.mediaOverrideMap.clear();
