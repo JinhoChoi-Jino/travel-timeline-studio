@@ -516,14 +516,7 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0.1;
     const clamped = Math.max(0, Math.min(timeSec, Math.max(dur - 0.04, 0)));
 
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      video.removeEventListener('seeked', onSeekOrData);
-      video.removeEventListener('loadeddata', onSeekOrData);
-      video.removeEventListener('canplay', onSeekOrData);
+    const doneResolve = () => {
       if (isSafariBrowser() && typeof requestAnimationFrame === 'function') {
         // Give WebKit one compositor tick to upload the decoded CVPixelBuffer for drawImage
         requestAnimationFrame(() => resolve());
@@ -533,9 +526,12 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
     };
 
     if (Math.abs(video.currentTime - clamped) < 0.015 && video.readyState >= 2) {
-      finish();
+      doneResolve();
       return;
     }
+
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     const onSeekOrData = () => {
       if (video.readyState >= 2 && !video.seeking) {
@@ -543,7 +539,20 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
       }
     };
 
-    const timer = setTimeout(finish, timeoutMs);
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      video.removeEventListener('seeked', onSeekOrData);
+      video.removeEventListener('loadeddata', onSeekOrData);
+      video.removeEventListener('canplay', onSeekOrData);
+      doneResolve();
+    };
+
+    timer = setTimeout(finish, timeoutMs);
     video.addEventListener('seeked', onSeekOrData);
     video.addEventListener('loadeddata', onSeekOrData);
     video.addEventListener('canplay', onSeekOrData);
