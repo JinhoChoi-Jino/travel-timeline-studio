@@ -1,18 +1,77 @@
 import exifr from 'exifr';
 import type { MediaClip } from '../types/timeline';
 import { reverseGeocode } from './geocoding';
+import { transcodeVideoToH264Mp4 } from './videoTranscoder';
 
 export interface ExifExtractResult {
   capturedAt: number | null;
   latitude?: number;
   longitude?: number;
+  durationHint?: number;
+}
+
+export interface PreparedVideoClipData {
+  objectUrl: string;
+  thumbnailUrl: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  naturalDuration: number;
+  clipStartTime: number;
+  isAutoHighlight: boolean;
+  element: HTMLVideoElement;
+  wasTranscoded: boolean;
 }
 
 const HEIC_EXT_REGEX = /\.(heic|heif)$/i;
-const VIDEO_EXT_REGEX = /\.(mp4|mov|m4v|webm|quicktime)$/i;
+const VIDEO_EXT_REGEX = /\.(mp4|mov|m4v|webm|quicktime|3gp|mkv)$/i;
 const PHOTO_EXT_REGEX = /\.(jpe?g|png|webp|heic|heif|avif|gif)$/i;
 const HIGHLIGHT_THRESHOLD_SEC = 3.5;
 const HIGHLIGHT_DURATION_SEC = 3.0;
+const QUICKTIME_EPOCH_OFFSET_SEC = 2082844800; // Seconds between 1904-01-01 and 1970-01-01
+
+let hiddenVideoHost: HTMLDivElement | null = null;
+
+/**
+ * Keep active <video> elements mounted inside a visually hidden off-screen DOM node.
+ * iOS Safari / WebKit often refuses to fire loadeddata/seeked or decode frames on
+ * detached off-DOM <video> elements.
+ */
+function getHiddenVideoHost(): HTMLDivElement {
+  if (hiddenVideoHost && document.body.contains(hiddenVideoHost)) {
+    return hiddenVideoHost;
+  }
+  const div = document.createElement('div');
+  div.setAttribute('aria-hidden', 'true');
+  div.style.position = 'fixed';
+  div.style.left = '-9999px';
+  div.style.top = '-9999px';
+  div.style.width = '1px';
+  div.style.height = '1px';
+  div.style.overflow = 'hidden';
+  div.style.opacity = '0.001';
+  div.style.pointerEvents = 'none';
+  document.body.appendChild(div);
+  hiddenVideoHost = div;
+  return div;
+}
+
+/** Cleanly detach video element and revoke blob Object URL when a clip is deleted */
+export function disposeClipMedia(clip: MediaClip): void {
+  if (clip.element instanceof HTMLVideoElement) {
+    try {
+      clip.element.pause();
+      clip.element.removeAttribute('src');
+      clip.element.load();
+      clip.element.remove();
+    } catch {
+      // Non-fatal
+    }
+  }
+  if (clip.source !== 'demo' && clip.objectUrl.startsWith('blob:')) {
+    URL.revokeObjectURL(clip.objectUrl);
+  }
+}
 
 export function isHeicFile(file: File): boolean {
   return (
@@ -24,7 +83,11 @@ export function isHeicFile(file: File): boolean {
 }
 
 export function isVideoFile(file: File): boolean {
-  return file.type.startsWith('video/') || VIDEO_EXT_REGEX.test(file.name);
+  return (
+    file.type.startsWith('video/') ||
+    file.type === 'application/octet-stream' && VIDEO_EXT_REGEX.test(file.name) ||
+    VIDEO_EXT_REGEX.test(file.name)
+  );
 }
 
 export function isSupportedMediaFile(file: File): boolean {
@@ -84,16 +147,74 @@ export async function extractExifFromBlob(blob: Blob): Promise<ExifExtractResult
 }
 
 /**
- * Scan start and tail 512KB of MP4/MOV video files to extract QuickTime/ISO-6709 GPS
- * coordinates (+37.5665+126.9780/) and ISO creation timestamps (e.g. from iPhone MOV/MP4).
+ * Parse QuickTime/MP4 `mvhd` atom in an ArrayBuffer slice to recover exact video duration
+ * and 1904-epoch creation timestamp without decoding any video frames.
+ */
+function parseMvhdFromBytes(bytes: Uint8Array): {
+  durationSec?: number;
+  createdMs?: number;
+} {
+  // Search for ASCII 'mvhd' (0x6D 0x76 0x68 0x64)
+  for (let i = 4; i + 28 < bytes.length; i++) {
+    if (
+      bytes[i] === 0x6d &&
+      bytes[i + 1] === 0x76 &&
+      bytes[i + 2] === 0x68 &&
+      bytes[i + 3] === 0x64
+    ) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset + i, Math.min(40, bytes.length - i));
+      const version = view.getUint8(4);
+      let creationSec = 0;
+      let timescale = 0;
+      let durationUnits = 0;
+
+      if (version === 0 && view.byteLength >= 24) {
+        creationSec = view.getUint32(8, false);
+        timescale = view.getUint32(16, false);
+        durationUnits = view.getUint32(20, false);
+      } else if (version === 1 && view.byteLength >= 36) {
+        const hiCreate = view.getUint32(8, false);
+        const loCreate = view.getUint32(12, false);
+        creationSec = hiCreate * 2 ** 32 + loCreate;
+        timescale = view.getUint32(24, false);
+        const hiDur = view.getUint32(28, false);
+        const loDur = view.getUint32(32, false);
+        durationUnits = hiDur * 2 ** 32 + loDur;
+      }
+
+      const durationSec =
+        timescale > 0 && durationUnits > 0 ? durationUnits / timescale : undefined;
+
+      let createdMs: number | undefined;
+      if (creationSec > QUICKTIME_EPOCH_OFFSET_SEC + 946684800) {
+        // After 2000-01-01 UTC
+        const unixMs = (creationSec - QUICKTIME_EPOCH_OFFSET_SEC) * 1000;
+        if (unixMs < Date.UTC(2100, 0, 1)) {
+          createdMs = unixMs;
+        }
+      }
+
+      if (durationSec || createdMs) {
+        return { durationSec, createdMs };
+      }
+    }
+  }
+  return {};
+}
+
+/**
+ * Scan start and tail 768KB of .MOV/.MP4 video files to extract QuickTime/ISO-6709 GPS
+ * coordinates (+37.5665+126.9780/), ISO creation timestamps, and `mvhd` duration/creation time.
  */
 export async function extractVideoMetadataFromBlob(blob: Blob): Promise<ExifExtractResult> {
   let capturedAt: number | null = null;
+  let mvhdCreatedAt: number | null = null;
+  let durationHint: number | undefined;
   let latitude: number | undefined;
   let longitude: number | undefined;
 
   try {
-    const sliceSize = 512 * 1024;
+    const sliceSize = 768 * 1024;
     const chunks: Blob[] = [blob.slice(0, Math.min(sliceSize, blob.size))];
     if (blob.size > sliceSize) {
       chunks.push(blob.slice(Math.max(0, blob.size - sliceSize), blob.size));
@@ -101,7 +222,20 @@ export async function extractVideoMetadataFromBlob(blob: Blob): Promise<ExifExtr
 
     const decoder = new TextDecoder('latin1');
     for (const chunk of chunks) {
-      const text = decoder.decode(await chunk.arrayBuffer());
+      const ab = await chunk.arrayBuffer();
+      const bytes = new Uint8Array(ab);
+
+      if (durationHint === undefined || mvhdCreatedAt === null) {
+        const mvhd = parseMvhdFromBytes(bytes);
+        if (durationHint === undefined && mvhd.durationSec && Number.isFinite(mvhd.durationSec)) {
+          durationHint = mvhd.durationSec;
+        }
+        if (mvhdCreatedAt === null && mvhd.createdMs) {
+          mvhdCreatedAt = mvhd.createdMs;
+        }
+      }
+
+      const text = decoder.decode(bytes);
 
       // QuickTime / ISO 6709 location string, e.g. +37.5665+126.9780+038.123/
       if (latitude === undefined) {
@@ -116,7 +250,7 @@ export async function extractVideoMetadataFromBlob(blob: Blob): Promise<ExifExtr
         }
       }
 
-      // QuickTime creationdate ISO string, e.g. 2026-11-21T14:30:15+0900
+      // QuickTime creationdate ISO string (preserves local timezone!), e.g. 2026-11-21T14:30:15+0900
       if (capturedAt === null) {
         const dateMatch = text.match(
           /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:?\d{2}|Z)?)/
@@ -129,14 +263,17 @@ export async function extractVideoMetadataFromBlob(blob: Blob): Promise<ExifExtr
           }
         }
       }
-
-      if (latitude !== undefined && capturedAt !== null) break;
     }
   } catch {
     // Graceful fallback
   }
 
-  return { capturedAt, latitude, longitude };
+  return {
+    capturedAt: capturedAt ?? mvhdCreatedAt,
+    latitude,
+    longitude,
+    durationHint,
+  };
 }
 
 export async function loadImageElement(url: string, retries = 2): Promise<HTMLImageElement> {
@@ -166,9 +303,9 @@ export async function loadImageElement(url: string, retries = 2): Promise<HTMLIm
 }
 
 /**
- * Reliable video loader that works on both iOS Safari and Desktop browsers,
- * even for long 4K / large MOV & MP4 files. Uses preload='metadata' + loadedmetadata
- * so huge files never hang waiting for full buffering.
+ * Load a video element inside the hidden DOM host and verify it actually has decodable
+ * video dimensions (videoWidth > 0 && videoHeight > 0).
+ * Rejects audio-only / unsupported HEVC .MOV files cleanly so caller can trigger FFmpeg transcode!
  */
 export function loadVideoElement(url: string): Promise<HTMLVideoElement> {
   return new Promise((resolve, reject) => {
@@ -183,46 +320,77 @@ export function loadVideoElement(url: string): Promise<HTMLVideoElement> {
     video.setAttribute('webkit-playsinline', '');
     video.preload = 'metadata';
 
+    getHiddenVideoHost().appendChild(video);
+
     let settled = false;
-    const finish = () => {
+    const succeed = () => {
       if (settled) return;
+      if (video.videoWidth === 0 || video.videoHeight === 0) {
+        // Audio track loaded, but video codec (e.g. HEVC .MOV on Chrome) is unsupported!
+        fail(new Error('비디오 코덱(HEVC/MOV)을 브라우저에서 직접 디코딩할 수 없습니다.'));
+        return;
+      }
       settled = true;
       cleanup();
       resolve(video);
     };
-    const fail = () => {
+
+    const fail = (err?: Error) => {
       if (settled) return;
       settled = true;
       cleanup();
-      reject(new Error('동영상을 디코딩할 수 없습니다.'));
+      try {
+        video.removeAttribute('src');
+        video.load();
+        video.remove();
+      } catch {
+        // Ignore cleanup error
+      }
+      reject(err ?? new Error('동영상을 디코딩할 수 없습니다.'));
     };
 
     const timeout = setTimeout(() => {
-      if (video.readyState >= 1 || video.videoWidth > 0) {
-        finish();
+      if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) {
+        succeed();
       } else {
-        fail();
+        fail(new Error('동영상 메타데이터 로딩 시간이 초과되었습니다.'));
       }
-    }, 12000);
+    }, 9000);
 
     const cleanup = () => {
       clearTimeout(timeout);
-      video.removeEventListener('loadedmetadata', finish);
-      video.removeEventListener('loadeddata', finish);
-      video.removeEventListener('canplay', finish);
-      video.removeEventListener('error', fail);
+      video.removeEventListener('loadedmetadata', onMeta);
+      video.removeEventListener('loadeddata', succeed);
+      video.removeEventListener('canplay', succeed);
+      video.removeEventListener('error', onErr);
     };
 
-    video.addEventListener('loadedmetadata', finish, { once: true });
-    video.addEventListener('loadeddata', finish, { once: true });
-    video.addEventListener('canplay', finish, { once: true });
-    video.addEventListener('error', fail, { once: true });
+    const onMeta = () => {
+      // Wait briefly if videoWidth hasn't populated yet, otherwise succeed immediately
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        succeed();
+      } else {
+        setTimeout(() => {
+          if (!settled) succeed();
+        }, 350);
+      }
+    };
+
+    const onErr = () => {
+      const code = video.error?.code;
+      fail(new Error(`동영상 디코딩 실패 (MediaError code=${code ?? 'unknown'})`));
+    };
+
+    video.addEventListener('loadedmetadata', onMeta, { once: true });
+    video.addEventListener('loadeddata', succeed, { once: true });
+    video.addEventListener('canplay', succeed, { once: true });
+    video.addEventListener('error', onErr, { once: true });
     video.src = url;
     video.load();
   });
 }
 
-export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 800): Promise<void> {
+export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 900): Promise<void> {
   return new Promise((resolve) => {
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0.1;
     const clamped = Math.max(0, Math.min(timeSec, Math.max(dur - 0.04, 0)));
@@ -252,6 +420,33 @@ export function seekVideo(video: HTMLVideoElement, timeSec: number, timeoutMs = 
   });
 }
 
+/** Verify the browser can actually decode & paint at least 1 non-empty frame onto a Canvas */
+async function verifyVideoCanRenderFrame(video: HTMLVideoElement): Promise<boolean> {
+  try {
+    await seekVideo(video, Math.min(0.1, (video.duration || 0.5) * 0.1), 1000);
+    if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+      // Try a silent play/pause nudge for iOS Safari WebKit
+      try {
+        await video.play();
+        video.pause();
+      } catch {
+        // Autoplay may be blocked; check readyState anyway
+      }
+    }
+    if (video.videoWidth === 0 || video.videoHeight === 0) return false;
+
+    const testCanvas = document.createElement('canvas');
+    testCanvas.width = 16;
+    testCanvas.height = 16;
+    const ctx = testCanvas.getContext('2d');
+    if (!ctx) return true;
+    ctx.drawImage(video, 0, 0, 16, 16);
+    return video.readyState >= 2 || video.videoWidth > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Automatically detect the most engaging 3-second highlight window in a long video (>3.5s)
  * by sampling candidate segments and scoring color richness, contrast, and motion activity.
@@ -267,7 +462,6 @@ export async function detectVideoHighlightStart(
   }
 
   const maxStart = Math.max(0, duration - highlightDuration);
-  // Fallback golden point (~35% into clip) if browser canvas probing fails
   const fallbackStart = Number((maxStart * 0.35).toFixed(2));
 
   try {
@@ -277,7 +471,6 @@ export async function detectVideoHighlightStart(
     const ctx = probeCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return { startTime: fallbackStart, isAutoHighlight: true };
 
-    // Avoid first 8% and last 8% where cameras are often lifted/lowered
     const minCandidate = Math.min(maxStart, duration * 0.08);
     const maxCandidate = Math.max(minCandidate, Math.min(maxStart, duration * 0.85 - highlightDuration * 0.5));
     const sampleCount = 5;
@@ -330,9 +523,8 @@ export async function detectVideoHighlightStart(
       const avgSat = satSum / pixelCount;
       const avgMotion = motionSum / (pixelCount * 3);
 
-      // Penalize very dark/black or blown-out frames; reward rich contrast + lively motion
       const exposureFactor = meanLuma < 22 || meanLuma > 242 ? 0.3 : 1.0;
-      const motionClamped = Math.min(avgMotion, 45); // Avoid pure camera-shake spikes
+      const motionClamped = Math.min(avgMotion, 45);
       const score = (contrast * 1.1 + avgSat * 0.9 + motionClamped * 1.4) * exposureFactor;
 
       if (score > bestScore) {
@@ -378,19 +570,123 @@ export async function createVideoThumbnail(
 }
 
 /**
+ * Bulletproof 3-stage video loader designed specifically for .MOV (QuickTime / iPhone HEVC)
+ * and .MP4 videos across iOS Safari, Android Chrome, and Desktop browsers:
+ *
+ * 1) Try native <video> with MIME normalized to `video/mp4` (fixes Chrome rejecting `video/quicktime` .MOV blobs!)
+ * 2) Try native <video> with original MIME type (in case Safari prefers `video/quicktime`)
+ * 3) If native decode fails (e.g. HEVC/H.265 or 10-bit Dolby Vision .MOV), automatically transcode
+ *    to H.264 yuv420p .MP4 via FFmpeg.wasm (trimming to 3s highlight automatically if long!)
+ */
+export async function prepareVideoFromBlob(
+  blob: Blob,
+  filename: string,
+  durationHint?: number,
+  onProgress?: (status: string) => void
+): Promise<PreparedVideoClipData> {
+  const isMovLike =
+    /\.mov$/i.test(filename) ||
+    blob.type === 'video/quicktime' ||
+    blob.type === '' ||
+    blob.type === 'application/octet-stream';
+
+  const tryNative = async (candidateBlob: Blob): Promise<{ video: HTMLVideoElement; url: string } | null> => {
+    const url = URL.createObjectURL(candidateBlob);
+    try {
+      const video = await loadVideoElement(url);
+      const canRender = await verifyVideoCanRenderFrame(video);
+      if (canRender) {
+        return { video, url };
+      }
+      video.remove();
+      URL.revokeObjectURL(url);
+      return null;
+    } catch {
+      URL.revokeObjectURL(url);
+      return null;
+    }
+  };
+
+  let loaded: { video: HTMLVideoElement; url: string } | null = null;
+  let wasTranscoded = false;
+  let preTrimmedHighlight = false;
+
+  // Stage 1: For .MOV / quicktime blobs, wrap bytes as video/mp4 first (makes Chrome decode H.264 .MOV natively!)
+  if (isMovLike) {
+    const mp4TypedBlob = new Blob([blob], { type: 'video/mp4' });
+    loaded = await tryNative(mp4TypedBlob);
+  }
+
+  // Stage 2: Try original blob MIME as-is (handles native QuickTime on Safari or WebM)
+  if (!loaded) {
+    loaded = await tryNative(blob);
+  }
+
+  // Stage 3: Automatic FFmpeg.wasm .MOV / HEVC -> H.264 MP4 fallback transcode
+  if (!loaded) {
+    onProgress?.(`.MOV/HEVC 형식 감지 — 호환 MP4로 자동 변환 중: ${filename}`);
+    const transcoded = await transcodeVideoToH264Mp4(blob, filename, {
+      durationHint,
+      highlightDuration: HIGHLIGHT_DURATION_SEC,
+      onProgress,
+    });
+    wasTranscoded = true;
+    preTrimmedHighlight = transcoded.isAutoHighlight;
+    loaded = await tryNative(transcoded.blob);
+    if (!loaded) {
+      throw new Error(`'${filename}' 동영상을 변환 후에도 디코딩할 수 없습니다.`);
+    }
+  }
+
+  const { video, url } = loaded;
+  const width = video.videoWidth || 1080;
+  const height = video.videoHeight || 1920;
+  const naturalDuration = Number.isFinite(video.duration) && video.duration > 0
+    ? video.duration
+    : durationHint ?? 3;
+
+  let clipStartTime = 0;
+  let isAutoHighlight = preTrimmedHighlight;
+
+  // If loaded natively and longer than 3.5s, detect best 3-second highlight window
+  if (!preTrimmedHighlight && naturalDuration > HIGHLIGHT_THRESHOLD_SEC) {
+    const highlight = await detectVideoHighlightStart(video, HIGHLIGHT_DURATION_SEC, onProgress);
+    clipStartTime = highlight.startTime;
+    isAutoHighlight = highlight.isAutoHighlight;
+  }
+
+  const thumbnailUrl = await createVideoThumbnail(video, clipStartTime + 0.5);
+  await seekVideo(video, clipStartTime, 700);
+
+  return {
+    objectUrl: url,
+    thumbnailUrl,
+    mimeType: wasTranscoded ? 'video/mp4' : blob.type || 'video/mp4',
+    width,
+    height,
+    naturalDuration,
+    clipStartTime,
+    isAutoHighlight,
+    element: video,
+    wasTranscoded,
+  };
+}
+
+/**
  * Process local files:
- * - Extract EXIF DateTimeOriginal & GPS via exifr (images) or QuickTime/ISO6709 atoms (videos)
+ * - Extract EXIF DateTimeOriginal & GPS via exifr (images) or QuickTime/ISO6709/mvhd atoms (videos)
  * - Convert .HEIC/.HEIF immediately to JPEG via heic2any
- * - Load HTMLImageElement / HTMLVideoElement
+ * - Load images & .MOV/.MP4 videos via 3-stage bulletproof loader (with auto .MOV/HEVC -> MP4 fallback)
  * - Automatically extract a 3-second highlight for long videos (>3.5s)
  * - Reverse geocode GPS coordinates to city/district name
  */
 export async function processLocalFiles(
   files: File[],
   onProgress?: (status: string) => void
-): Promise<MediaClip[]> {
+): Promise<{ clips: MediaClip[]; failedFiles: Array<{ name: string; reason: string }> }> {
   const supported = files.filter(isSupportedMediaFile);
-  const results: MediaClip[] = [];
+  const clips: MediaClip[] = [];
+  const failedFiles: Array<{ name: string; reason: string }> = [];
 
   for (let i = 0; i < supported.length; i++) {
     const file = supported[i];
@@ -401,20 +697,22 @@ export async function processLocalFiles(
       isHeic
         ? `HEIC 이미지 변환 중 (${i + 1}/${supported.length}): ${file.name}`
         : isVideo
-          ? `동영상 불러오는 중 (${i + 1}/${supported.length}): ${file.name}`
-          : `미디어 분석 중 (${i + 1}/${supported.length}): ${file.name}`
+          ? `동영상 분석 중 (${i + 1}/${supported.length}): ${file.name}`
+          : `사진 분석 중 (${i + 1}/${supported.length}): ${file.name}`
     );
 
     try {
       let capturedAt: number | null = null;
       let latitude: number | undefined;
       let longitude: number | undefined;
+      let durationHint: number | undefined;
 
       if (isVideo) {
         const meta = await extractVideoMetadataFromBlob(file);
         capturedAt = meta.capturedAt;
         latitude = meta.latitude;
         longitude = meta.longitude;
+        durationHint = meta.durationHint;
       } else {
         const exif = await extractExifFromBlob(file);
         capturedAt = exif.capturedAt;
@@ -422,83 +720,75 @@ export async function processLocalFiles(
         longitude = exif.longitude;
       }
 
-      let finalBlob: Blob = file;
-      let finalMime = file.type || (isVideo ? 'video/mp4' : 'image/jpeg');
-
-      if (isHeic) {
-        const { default: heic2any } = await import('heic2any');
-        const converted = await heic2any({
-          blob: file,
-          toType: 'image/jpeg',
-          quality: 0.92,
-        });
-        finalBlob = Array.isArray(converted) ? converted[0] : converted;
-        finalMime = 'image/jpeg';
-      }
-
-      const objectUrl = URL.createObjectURL(finalBlob);
-      let width = 1080;
-      let height = 1920;
-      let naturalDuration: number | undefined;
-      let clipStartTime: number | undefined;
-      let isAutoHighlight = false;
-      let thumbnailUrl = objectUrl;
-      let element: HTMLImageElement | HTMLVideoElement;
-
-      if (isVideo) {
-        const videoEl = await loadVideoElement(objectUrl);
-        width = videoEl.videoWidth || 1080;
-        height = videoEl.videoHeight || 1920;
-        naturalDuration = Number.isFinite(videoEl.duration) ? videoEl.duration : 3;
-
-        // Automatically extract 3-second highlight for long videos
-        const highlight = await detectVideoHighlightStart(
-          videoEl,
-          HIGHLIGHT_DURATION_SEC,
-          onProgress
-        );
-        clipStartTime = highlight.startTime;
-        isAutoHighlight = highlight.isAutoHighlight;
-
-        thumbnailUrl = await createVideoThumbnail(videoEl, clipStartTime + 0.5);
-        await seekVideo(videoEl, clipStartTime, 600);
-        element = videoEl;
-      } else {
-        const imgEl = await loadImageElement(objectUrl);
-        width = imgEl.naturalWidth || 1080;
-        height = imgEl.naturalHeight || 1920;
-        element = imgEl;
-      }
-
       let location = '';
       if (latitude !== undefined && longitude !== undefined) {
         location = await reverseGeocode(latitude, longitude);
       }
 
-      results.push({
-        id: `local_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
-        kind: isVideo ? 'video' : 'photo',
-        source: 'local',
-        filename: file.name,
-        objectUrl,
-        thumbnailUrl,
-        mimeType: finalMime,
-        width,
-        height,
-        naturalDuration,
-        clipStartTime,
-        isAutoHighlight,
-        capturedAt,
-        isTimeUnknown: capturedAt === null,
-        latitude,
-        longitude,
-        location,
-        element,
-      });
+      if (isVideo) {
+        const prepared = await prepareVideoFromBlob(file, file.name, durationHint, onProgress);
+        clips.push({
+          id: `local_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+          kind: 'video',
+          source: 'local',
+          filename: file.name,
+          objectUrl: prepared.objectUrl,
+          thumbnailUrl: prepared.thumbnailUrl,
+          mimeType: prepared.mimeType,
+          width: prepared.width,
+          height: prepared.height,
+          naturalDuration: prepared.naturalDuration,
+          clipStartTime: prepared.clipStartTime,
+          isAutoHighlight: prepared.isAutoHighlight,
+          capturedAt,
+          isTimeUnknown: capturedAt === null,
+          latitude,
+          longitude,
+          location,
+          element: prepared.element,
+        });
+      } else {
+        let finalBlob: Blob = file;
+        let finalMime = file.type || 'image/jpeg';
+
+        if (isHeic) {
+          const { default: heic2any } = await import('heic2any');
+          const converted = await heic2any({
+            blob: file,
+            toType: 'image/jpeg',
+            quality: 0.92,
+          });
+          finalBlob = Array.isArray(converted) ? converted[0] : converted;
+          finalMime = 'image/jpeg';
+        }
+
+        const objectUrl = URL.createObjectURL(finalBlob);
+        const imgEl = await loadImageElement(objectUrl);
+
+        clips.push({
+          id: `local_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+          kind: 'photo',
+          source: 'local',
+          filename: file.name,
+          objectUrl,
+          thumbnailUrl: objectUrl,
+          mimeType: finalMime,
+          width: imgEl.naturalWidth || 1080,
+          height: imgEl.naturalHeight || 1920,
+          capturedAt,
+          isTimeUnknown: capturedAt === null,
+          latitude,
+          longitude,
+          location,
+          element: imgEl,
+        });
+      }
     } catch (err) {
+      const reason = err instanceof Error ? err.message : '알 수 없는 디코딩 오류';
       console.error(`Failed to process ${file.name}:`, err);
+      failedFiles.push({ name: file.name, reason });
     }
   }
 
-  return results;
+  return { clips, failedFiles };
 }

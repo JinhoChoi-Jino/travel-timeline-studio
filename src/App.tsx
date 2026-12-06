@@ -14,7 +14,7 @@ import {
   saveRuntimeGoogleClientId,
 } from './services/googleAuth';
 import { pickFromGooglePhotos } from './services/googlePhotos';
-import { processLocalFiles } from './services/mediaProcessor';
+import { disposeClipMedia, processLocalFiles } from './services/mediaProcessor';
 import { decodeUploadedAudioFile } from './services/bgmEngine';
 import { loadDemoTravelClips } from './services/demoData';
 import { computeTimelineSegments, sortClipsChronologically } from './utils/dateTime';
@@ -174,15 +174,27 @@ export function App() {
 
     try {
       const token = await ensureGoogleToken();
-      const pickedClips = await pickFromGooglePhotos(token, {
-        onStatus: (msg) => setBusyMessage(msg),
-        signal: controller.signal,
-      });
+      const { clips: pickedClips, corsFallbackVideoCount, failedCount } =
+        await pickFromGooglePhotos(token, {
+          onStatus: (msg) => setBusyMessage(msg),
+          signal: controller.signal,
+        });
 
       if (pickedClips.length === 0) {
-        showToast('info', '선택된 사진이나 동영상이 없습니다.');
+        showToast(
+          failedCount > 0 ? 'error' : 'info',
+          failedCount > 0
+            ? '선택한 미디어를 불러오지 못했습니다. 기기에 저장된 .mov/.mp4는 [로컬 추가]로 업로드해 보세요.'
+            : '선택된 사진이나 동영상이 없습니다.'
+        );
       } else {
         ingestClips(pickedClips, 'Google Photos');
+        if (corsFallbackVideoCount > 0) {
+          showToast(
+            'info',
+            `Google Photos 동영상 ${corsFallbackVideoCount}건은 브라우저 CORS 제한으로 고화질 대표 프레임으로 추가되었습니다. 움직이는 .mov 클립은 [로컬 추가]를 이용해 주세요.`
+          );
+        }
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Google Photos 불러오기 실패');
@@ -193,7 +205,7 @@ export function App() {
     }
   };
 
-  // Local file upload (images, HEIC, videos)
+  // Local file upload (images, HEIC, videos including .MOV/HEVC)
   const handleLocalFiles = useCallback(
     async (fileList: FileList | File[]) => {
       const arr = Array.from(fileList);
@@ -201,11 +213,29 @@ export function App() {
 
       setBusyMessage(`파일 ${arr.length}개 처리 중...`);
       try {
-        const processed = await processLocalFiles(arr, (status) => setBusyMessage(status));
+        const { clips: processed, failedFiles } = await processLocalFiles(arr, (status) =>
+          setBusyMessage(status)
+        );
         if (processed.length === 0) {
-          showToast('error', '지원하는 사진(.jpg, .png, .webp, .heic) 또는 동영상(.mp4, .mov) 파일이 없습니다.');
+          if (failedFiles.length > 0) {
+            showToast(
+              'error',
+              `파일 로드 실패 (${failedFiles[0].name}): ${failedFiles[0].reason}`
+            );
+          } else {
+            showToast(
+              'error',
+              '지원하는 사진(.jpg, .png, .webp, .heic) 또는 동영상(.mp4, .mov) 파일이 없습니다.'
+            );
+          }
         } else {
           ingestClips(processed, '로컬 파일');
+          if (failedFiles.length > 0) {
+            showToast(
+              'info',
+              `${processed.length}개 로드 완료 · ${failedFiles.length}개 실패 (${failedFiles[0].name})`
+            );
+          }
         }
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : '파일 처리 중 오류가 발생했습니다.');
@@ -286,8 +316,8 @@ export function App() {
   const handleDeleteClip = useCallback((clipId: string) => {
     setClips((prev) => {
       const target = prev.find((c) => c.id === clipId);
-      if (target && target.source !== 'demo' && target.objectUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(target.objectUrl);
+      if (target) {
+        disposeClipMedia(target);
       }
       return prev.filter((c) => c.id !== clipId);
     });
