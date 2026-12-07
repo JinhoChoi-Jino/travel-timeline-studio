@@ -35,9 +35,9 @@ export function GoogleConfigModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md studio-surface rounded-2xl overflow-hidden shadow-2xl border border-white/[0.1]">
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto studio-surface rounded-2xl shadow-2xl border border-white/[0.1]">
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm font-semibold text-zinc-100">Google API &amp; 프록시 설정</h2>
@@ -45,13 +45,13 @@ export function GoogleConfigModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+            className="p-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="google-client-id-input" className="text-xs font-medium text-zinc-300 block">
               Google OAuth Client ID (<code className="font-mono text-zinc-400">VITE_GOOGLE_CLIENT_ID</code>)
@@ -62,13 +62,13 @@ export function GoogleConfigModal({
               value={clientIdInput}
               onChange={(e) => setClientIdInput(e.target.value)}
               placeholder="1234567890-abcdefg.apps.googleusercontent.com"
-              className="w-full px-3 py-2 rounded-xl text-xs font-mono bg-zinc-950 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-600 outline-none"
+              className="w-full px-3 py-2.5 sm:py-2 rounded-xl text-base sm:text-xs font-mono bg-zinc-950 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-600 outline-none"
             />
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="cors-proxy-url-input" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5 text-amber-400" />
+              <Globe className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>Cloudflare Worker 프록시 (<code className="font-mono text-zinc-400">VITE_CORS_PROXY_URL</code>)</span>
             </label>
             <input
@@ -77,7 +77,7 @@ export function GoogleConfigModal({
               value={proxyUrlInput}
               onChange={(e) => setProxyUrlInput(e.target.value)}
               placeholder="https://chronocut-cors-proxy.your-name.workers.dev"
-              className="w-full px-3 py-2 rounded-xl text-xs font-mono bg-zinc-950 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-600 outline-none"
+              className="w-full px-3 py-2.5 sm:py-2 rounded-xl text-base sm:text-xs font-mono bg-zinc-950 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-600 outline-none"
             />
             <p className="text-[11px] text-zinc-500 leading-relaxed">
               선택 사항: 저장소의 <code className="font-mono text-zinc-400">worker/cors-proxy.js</code>를 Cloudflare Worker로 배포한 주소를 입력하면 Google Photos 동영상(<code className="font-mono text-zinc-400">=dv</code>)도 CORS 제한 없이 원본 영상 클립으로 바로 불러옵니다.

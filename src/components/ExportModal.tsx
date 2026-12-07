@@ -170,19 +170,17 @@ export function ExportModal({
   const sizeMb = resultBlob ? (resultBlob.size / (1024 * 1024)).toFixed(2) : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg studio-surface rounded-2xl overflow-hidden shadow-2xl border border-white/[0.1]">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto studio-surface rounded-2xl shadow-2xl border border-white/[0.1]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
-          <div className="min-w-0">
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-white/[0.08] flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-zinc-100">인스타그램 최적화 MP4 내보내기</h2>
             <p className="text-[11px] font-mono text-zinc-500 mt-0.5 truncate">
-              {fileName} · {exportSpec.width}×{exportSpec.height} · {exportSpec.fps}fps · H.264 + AAC
+              {fileName} · {exportSpec.width}×{exportSpec.height} · {exportSpec.fps}fps
             </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
             <div
-              className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-white/[0.08]"
+              className="mt-2 inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-white/[0.08]"
               role="group"
               aria-label="내보내기 화질 전환"
             >
@@ -200,7 +198,7 @@ export function ExportModal({
                     onClick={() => {
                       if (!active) onChangeExportQuality(q.id);
                     }}
-                    className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-emerald-400 text-zinc-950'
                         : 'text-zinc-400 hover:text-zinc-200'
@@ -211,15 +209,15 @@ export function ExportModal({
                 );
               })}
             </div>
-            <button
-              id="export-close-btn"
-              type="button"
-              onClick={handleClose}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
+          <button
+            id="export-close-btn"
+            type="button"
+            onClick={handleClose}
+            className="p-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Body */}

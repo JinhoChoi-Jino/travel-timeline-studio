@@ -517,7 +517,7 @@ export function App() {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col bg-[#09090b] text-zinc-100 overflow-hidden select-none"
+      className="h-[100dvh] w-screen flex flex-col bg-[#09090b] text-zinc-100 overflow-hidden select-none"
       onDragOver={handleDragOverWindow}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setIsDraggingFiles(false);
@@ -550,10 +550,16 @@ export function App() {
         onOpenExport={handleOpenExport}
       />
 
-      {/* Main Split Workspace: Left Stage + Right/Bottom Inspector */}
+      {/* Main Split Workspace: Full Welcome on Mobile when empty, CapCut-style 46/54 Split when editing */}
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Left: Preview Stage */}
-        <section className="flex-1 min-h-[52vh] lg:min-h-0 studio-stage-backdrop relative overflow-hidden">
+        {/* Left / Top: Preview Stage */}
+        <section
+          className={`studio-stage-backdrop relative min-h-0 ${
+            clips.length === 0
+              ? 'flex-1 overflow-y-auto lg:overflow-hidden'
+              : 'h-[46%] shrink-0 lg:h-full lg:flex-1 overflow-hidden'
+          }`}
+        >
           {clips.length === 0 ? (
             <EmptyWelcomeStage
               isConfigured={auth.isConfigured}
@@ -583,15 +589,19 @@ export function App() {
           )}
         </section>
 
-        {/* Right (Bottom on Mobile): Studio Editor Inspector */}
-        <aside className="w-full lg:w-[390px] xl:w-[420px] h-[44vh] lg:h-full shrink-0 border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#0e0e11] flex flex-col min-h-0">
+        {/* Right (Bottom on Mobile): Studio Editor Inspector — hidden on mobile until media is added */}
+        <aside
+          className={`${
+            clips.length === 0 ? 'hidden lg:flex' : 'flex flex-1 lg:flex-none'
+          } w-full lg:w-[390px] xl:w-[420px] lg:h-full shrink-0 border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#0e0e11] flex-col min-h-0 pb-[env(safe-area-inset-bottom)]`}
+        >
           {/* Inspector Tabs */}
           <div className="grid grid-cols-2 border-b border-white/[0.08] p-1.5 gap-1 shrink-0 bg-[#0c0c0f]">
             <button
               id="tab-clips"
               type="button"
               onClick={() => setInspectorTab('clips')}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`flex items-center justify-center gap-1.5 py-2.5 lg:py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 inspectorTab === 'clips'
                   ? 'bg-zinc-800/90 text-zinc-100'
                   : 'text-zinc-500 hover:text-zinc-300'
@@ -610,7 +620,7 @@ export function App() {
               id="tab-style"
               type="button"
               onClick={() => setInspectorTab('style')}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`flex items-center justify-center gap-1.5 py-2.5 lg:py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 inspectorTab === 'style'
                   ? 'bg-zinc-800/90 text-zinc-100'
                   : 'text-zinc-500 hover:text-zinc-300'
@@ -673,7 +683,7 @@ export function App() {
 
       {/* Busy / Polling Floating Status Pill */}
       {busyMessage && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-full bg-zinc-900/95 border border-white/[0.14] shadow-2xl flex items-center gap-3 max-w-[92vw]">
+        <div className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-full bg-zinc-900/95 border border-white/[0.14] shadow-2xl flex items-center gap-3 max-w-[92vw]">
           <Loader2 className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
           <span className="text-xs font-medium text-zinc-100 truncate">{busyMessage}</span>
           {isGooglePhotosPolling && (
@@ -690,7 +700,7 @@ export function App() {
 
       {/* Toast Notification */}
       {toast && !busyMessage && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-full bg-zinc-900/95 border border-white/[0.12] shadow-2xl flex items-center gap-2.5 max-w-[92vw]">
+        <div className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-full bg-zinc-900/95 border border-white/[0.12] shadow-2xl flex items-center gap-2.5 max-w-[92vw]">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
               toast.type === 'success'
@@ -704,7 +714,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+            className="text-zinc-500 hover:text-zinc-200 cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>

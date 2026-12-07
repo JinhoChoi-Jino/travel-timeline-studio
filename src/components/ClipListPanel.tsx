@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowUpDown,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   Film,
   GripVertical,
   Image as ImageIcon,
@@ -41,6 +43,7 @@ interface ClipRowProps {
   clip: MediaClip;
   segment?: ClipSegment;
   index: number;
+  totalCount: number;
   isActive: boolean;
   isDragOver: boolean;
   onSelect: () => void;
@@ -49,6 +52,8 @@ interface ClipRowProps {
   onUpdateClipStart: (startSec: number) => void;
   onReplaceWithVideo: (file: File) => void;
   onDelete: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
   onDragStart: () => void;
   onDragOver: (e: React.DragEvent) => void;
   onDrop: () => void;
@@ -59,6 +64,7 @@ function ClipRow({
   clip,
   segment,
   index,
+  totalCount,
   isActive,
   isDragOver,
   onSelect,
@@ -67,6 +73,8 @@ function ClipRow({
   onUpdateClipStart,
   onReplaceWithVideo,
   onDelete,
+  onMoveUp,
+  onMoveDown,
   onDragStart,
   onDragOver,
   onDrop,
@@ -113,13 +121,37 @@ function ClipRow({
             : 'border-white/[0.07] bg-zinc-900/65 hover:bg-zinc-900 hover:border-white/[0.12]'
       }`}
     >
-      <div className="flex items-start gap-2.5">
-        {/* Drag Handle */}
+      <div className="flex items-start gap-2 lg:gap-2.5">
+        {/* Desktop Drag Handle */}
         <div
-          className="pt-4 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0"
+          className="hidden lg:block pt-4 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0"
           title="드래그하여 순서 변경"
         >
           <GripVertical className="w-4 h-4" />
+        </div>
+
+        {/* Mobile Touch Reorder Controls (HTML5 drag does not work on iOS touch) */}
+        <div className="flex flex-col items-center justify-center gap-1 pt-0.5 lg:hidden shrink-0">
+          <button
+            type="button"
+            onClick={onMoveUp}
+            disabled={index === 0}
+            className="w-7 h-7 rounded-md bg-zinc-950/85 border border-white/[0.08] text-zinc-300 active:bg-zinc-800 disabled:opacity-25 flex items-center justify-center transition-colors cursor-pointer"
+            title="위로 이동"
+            aria-label={`${clip.filename} 위로 이동`}
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onMoveDown}
+            disabled={index >= totalCount - 1}
+            className="w-7 h-7 rounded-md bg-zinc-950/85 border border-white/[0.08] text-zinc-300 active:bg-zinc-800 disabled:opacity-25 flex items-center justify-center transition-colors cursor-pointer"
+            title="아래로 이동"
+            aria-label={`${clip.filename} 아래로 이동`}
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         {/* Thumbnail */}
@@ -164,7 +196,7 @@ function ClipRow({
           {/* Top row: filename + badges + delete */}
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[11px] font-medium text-zinc-400 truncate" title={clip.filename}>
+              <span className="text-xs lg:text-[11px] font-medium text-zinc-400 truncate" title={clip.filename}>
                 {clip.filename}
               </span>
               {clip.isTimeUnknown && (
@@ -178,11 +210,11 @@ function ClipRow({
             <button
               type="button"
               onClick={onDelete}
-              className="p-1 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+              className="p-1.5 lg:p-1 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
               title="컷 삭제"
               aria-label={`${clip.filename} 삭제`}
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-4 h-4 lg:w-3.5 lg:h-3.5" />
             </button>
           </div>
 
@@ -195,7 +227,7 @@ function ClipRow({
               <button
                 type="button"
                 onClick={() => replaceInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[10px] font-semibold shrink-0 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[10px] font-semibold shrink-0 cursor-pointer transition-colors whitespace-nowrap"
               >
                 <Upload className="w-2.5 h-2.5" />
                 <span>동영상 교체</span>
@@ -231,7 +263,7 @@ function ClipRow({
               }}
               placeholder="YYYY-MM-DD HH:mm"
               aria-label="촬영 날짜 및 시간"
-              className={`w-full px-2 py-1 rounded-md text-[11px] font-mono tabular-nums bg-zinc-950/90 border transition-colors outline-none ${
+              className={`w-full px-2 py-1.5 lg:py-1 rounded-md text-base lg:text-[11px] font-mono tabular-nums bg-zinc-950/90 border transition-colors outline-none ${
                 dateError
                   ? 'border-red-500/70 text-red-200'
                   : clip.isTimeUnknown
@@ -242,10 +274,10 @@ function ClipRow({
             <button
               type="button"
               onClick={() => pickerRef.current?.showPicker?.()}
-              className="p-1.5 rounded-md bg-zinc-950/90 border border-white/[0.08] text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer shrink-0"
+              className="p-2 lg:p-1.5 rounded-md bg-zinc-950/90 border border-white/[0.08] text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer shrink-0"
               title="달력에서 날짜/시간 선택"
             >
-              <Calendar className="w-3 h-3" />
+              <Calendar className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
             </button>
             <input
               ref={pickerRef}
@@ -268,14 +300,14 @@ function ClipRow({
 
           {/* Inline Bottom-Right Location Editor */}
           <div className="relative flex items-center">
-            <MapPin className="w-3 h-3 text-zinc-500 absolute left-2 pointer-events-none" />
+            <MapPin className="w-3.5 h-3.5 lg:w-3 lg:h-3 text-zinc-500 absolute left-2 pointer-events-none" />
             <input
               type="text"
               value={clip.location}
               onChange={(e) => onUpdateLocation(e.target.value)}
               placeholder="우측 하단 지명 입력 (예: 도쿄 다이칸야마)"
               aria-label="우측 하단 표시 지명"
-              className="w-full pl-6 pr-2 py-1 rounded-md text-[11px] bg-zinc-950/90 border border-white/[0.08] focus:border-white/30 text-zinc-200 placeholder:text-zinc-600 outline-none transition-colors"
+              className="w-full pl-7 lg:pl-6 pr-2 py-1.5 lg:py-1 rounded-md text-base lg:text-[11px] bg-zinc-950/90 border border-white/[0.08] focus:border-white/30 text-zinc-200 placeholder:text-zinc-600 outline-none transition-colors"
             />
           </div>
 
@@ -337,25 +369,25 @@ export function ClipListPanel({
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Toolbar */}
-      <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-zinc-200">
+      <div className="px-3.5 lg:px-4 py-2.5 lg:py-3 border-b border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-xs font-semibold text-zinc-200 whitespace-nowrap">
             타임라인 컷 ({clips.length})
           </span>
           {unknownCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-medium text-amber-300">
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-medium text-amber-300 whitespace-nowrap">
               시간 미확인 {unknownCount}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             id="clips-autosort-btn"
             type="button"
             onClick={onAutoSortChronological}
             disabled={clips.length < 2}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-white/[0.08] transition-colors cursor-pointer disabled:opacity-40"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 lg:px-2 lg:py-1 rounded-md text-xs lg:text-[11px] font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-white/[0.08] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
             title="촬영 시간순으로 다시 정렬"
           >
             <ArrowUpDown className="w-3 h-3" />
@@ -366,7 +398,7 @@ export function ClipListPanel({
             id="clips-add-btn"
             type="button"
             onClick={onAddMoreClick}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-950 bg-zinc-100 hover:bg-white transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 lg:px-2 lg:py-1 rounded-md text-xs lg:text-[11px] font-medium text-zinc-950 bg-zinc-100 hover:bg-white transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3 h-3 stroke-[2.5]" />
             <span>추가</span>
@@ -402,12 +434,12 @@ export function ClipListPanel({
               value={bulkLoc}
               onChange={(e) => setBulkLoc(e.target.value)}
               placeholder="예: 도쿄 시부야, 제주 애월읍"
-              className="flex-1 min-w-0 px-2.5 py-1 rounded-lg text-[11px] bg-zinc-900 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-500 outline-none"
+              className="flex-1 min-w-0 px-2.5 py-1.5 lg:py-1 rounded-lg text-base lg:text-[11px] bg-zinc-900 border border-white/[0.1] focus:border-amber-400/60 text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
             <button
               type="submit"
               disabled={!bulkLoc.trim()}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-zinc-100 hover:bg-white text-zinc-950 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+              className="px-3 py-1.5 lg:px-2.5 lg:py-1 rounded-lg text-xs lg:text-[11px] font-semibold bg-zinc-100 hover:bg-white text-zinc-950 transition-colors cursor-pointer disabled:opacity-40 shrink-0 whitespace-nowrap"
             >
               빈 컷 적용
             </button>
@@ -432,6 +464,7 @@ export function ClipListPanel({
                 clip={clip}
                 segment={seg}
                 index={idx}
+                totalCount={clips.length}
                 isActive={clip.id === activeClipId}
                 isDragOver={overIndex === idx && dragIndex !== null && dragIndex !== idx}
                 onSelect={() => onSelectClip(clip.id, seg?.startTime ?? 0)}
@@ -440,6 +473,12 @@ export function ClipListPanel({
                 onUpdateClipStart={(sec) => onUpdateClipStart(clip.id, sec)}
                 onReplaceWithVideo={(file) => onReplaceClipWithVideo(clip.id, file)}
                 onDelete={() => onDeleteClip(clip.id)}
+                onMoveUp={() => {
+                  if (idx > 0) onReorderClips(idx, idx - 1);
+                }}
+                onMoveDown={() => {
+                  if (idx < clips.length - 1) onReorderClips(idx, idx + 1);
+                }}
                 onDragStart={() => setDragIndex(idx)}
                 onDragOver={(e) => {
                   e.preventDefault();

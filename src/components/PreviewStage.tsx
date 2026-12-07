@@ -490,15 +490,15 @@ export function PreviewStage({
   const progressPct = totalDuration > 0 ? Math.min(100, (displayTime / totalDuration) * 100) : 0;
 
   return (
-    <div className="w-full h-full flex flex-col justify-between p-3 sm:p-5 gap-3 overflow-hidden">
+    <div className="w-full h-full flex flex-col justify-between p-2 sm:p-5 gap-1.5 sm:gap-3 overflow-hidden">
       {/* Mounted native <audio> element for iOS Media Playback channel (AirPods + built-in speaker) */}
       <audio ref={audioElRef} loop playsInline preload="auto" className="hidden" />
 
-      {/* Top Floating Quick Controls: Aspect Ratio + Overlay Transition */}
-      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+      {/* Top Floating Quick Controls: Single compact horizontal row on mobile */}
+      <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 shrink-0 overflow-x-auto no-scrollbar">
         {/* Aspect Ratio Live Switcher */}
         <div
-          className="inline-flex items-center p-1 rounded-xl bg-zinc-900/90 border border-white/[0.08]"
+          className="inline-flex items-center p-0.5 sm:p-1 rounded-xl bg-zinc-900/90 border border-white/[0.08] shrink-0"
           role="group"
           aria-label="화면 비율 선택"
         >
@@ -511,7 +511,7 @@ export function PreviewStage({
                 id={`stage-ratio-${ratio.replace(':', '-')}`}
                 type="button"
                 onClick={() => onChangeAspectRatio(ratio)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   active
                     ? 'bg-zinc-100 text-zinc-950 shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -528,7 +528,7 @@ export function PreviewStage({
 
         {/* Center Overlay Transition Quick Toggle */}
         <div
-          className="inline-flex items-center p-1 rounded-xl bg-zinc-900/90 border border-white/[0.08]"
+          className="inline-flex items-center p-0.5 sm:p-1 rounded-xl bg-zinc-900/90 border border-white/[0.08] shrink-0"
           role="group"
           aria-label="날짜 시간 전환 효과"
         >
@@ -536,35 +536,36 @@ export function PreviewStage({
             id="stage-transition-fade"
             type="button"
             onClick={() => onChangeTransitionStyle('fade')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+            className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
               settings.transitionStyle === 'fade'
                 ? 'bg-zinc-800 text-zinc-100 border border-white/[0.1]'
                 : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
             }`}
           >
-            페이드 전환
+            <span className="sm:hidden">페이드</span>
+            <span className="hidden sm:inline">페이드 전환</span>
           </button>
           <button
             id="stage-transition-countup"
             type="button"
             onClick={() => onChangeTransitionStyle('countup')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1 ${
+            className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
               settings.transitionStyle === 'countup'
                 ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                 : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
             }`}
           >
-            <Sparkles className="w-3 h-3" />
+            <Sparkles className="w-3 h-3 shrink-0" />
             <span>카운트업</span>
           </button>
         </div>
       </div>
 
       {/* Main Responsive Canvas Viewport */}
-      <div className="flex-1 min-h-0 flex items-center justify-center relative py-1">
+      <div className="flex-1 min-h-0 flex items-center justify-center relative py-0.5 sm:py-1">
         <div
           onClick={handleTogglePlay}
-          className="relative group cursor-pointer rounded-2xl overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-white/[0.12] bg-black transition-all duration-300 flex items-center justify-center"
+          className="relative group cursor-pointer rounded-xl sm:rounded-2xl overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-white/[0.12] bg-black transition-all duration-300 flex items-center justify-center"
           style={{
             aspectRatio: `${exportSpec.width} / ${exportSpec.height}`,
             maxHeight: '100%',
@@ -583,8 +584,8 @@ export function PreviewStage({
           {/* Subtle center play indicator only when paused */}
           {!isPlaying && (
             <div className="absolute inset-0 bg-black/25 flex items-center justify-center transition-opacity">
-              <div className="w-14 h-14 rounded-full bg-zinc-950/75 backdrop-blur-md border border-white/20 flex items-center justify-center text-white shadow-xl group-hover:scale-105 transition-transform">
-                <Play className="w-6 h-6 fill-white ml-0.5" />
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-zinc-950/75 backdrop-blur-md border border-white/20 flex items-center justify-center text-white shadow-xl group-hover:scale-105 transition-transform">
+                <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-white ml-0.5" />
               </div>
             </div>
           )}
@@ -597,9 +598,9 @@ export function PreviewStage({
       </div>
 
       {/* Bottom Scrubber & Transport Controls */}
-      <div className="shrink-0 studio-surface rounded-xl px-3.5 py-2.5 space-y-2">
+      <div className="shrink-0 studio-surface rounded-xl px-2.5 py-2 sm:px-3.5 sm:py-2.5 space-y-1.5 sm:space-y-2">
         {/* Interactive Scrubber with Cut Segment Dividers */}
-        <div className="relative h-5 flex items-center">
+        <div className="relative h-6 sm:h-5 flex items-center">
           <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden relative">
             <div
               className="h-full bg-zinc-100 rounded-full transition-[width] duration-75"
@@ -631,13 +632,13 @@ export function PreviewStage({
         </div>
 
         {/* Transport Bar */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-1.5">
             <button
               id="transport-play-btn"
               type="button"
               onClick={handleTogglePlay}
-              className="w-8 h-8 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 flex items-center justify-center transition-colors cursor-pointer shrink-0"
               aria-label={isPlaying ? '일시정지' : '재생'}
             >
               {isPlaying ? (
@@ -651,7 +652,7 @@ export function PreviewStage({
               id="transport-restart-btn"
               type="button"
               onClick={handleRestart}
-              className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-white/[0.08] flex items-center justify-center transition-colors cursor-pointer"
+              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-white/[0.08] flex items-center justify-center transition-colors cursor-pointer shrink-0"
               title="처음부터 재생"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -661,7 +662,7 @@ export function PreviewStage({
               id="transport-mute-btn"
               type="button"
               onClick={handleToggleMute}
-              className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-white/[0.08] flex items-center justify-center transition-colors cursor-pointer"
+              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-white/[0.08] flex items-center justify-center transition-colors cursor-pointer shrink-0"
               title={isMuted ? '음소거 해제' : '음소거'}
             >
               {isMuted || settings.bgmPreset === 'none' ? (
@@ -671,16 +672,16 @@ export function PreviewStage({
               )}
             </button>
 
-            <div className="ml-2 font-mono text-xs tabular-nums text-zinc-300">
+            <div className="ml-1 sm:ml-2 font-mono text-[11px] sm:text-xs tabular-nums text-zinc-300 whitespace-nowrap">
               <span>{formatSeconds(displayTime)}</span>
-              <span className="text-zinc-600 mx-1">/</span>
+              <span className="text-zinc-600 mx-0.5 sm:mx-1">/</span>
               <span className="text-zinc-500">{formatSeconds(totalDuration)}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-400">
-            <span className="px-2 py-0.5 rounded bg-zinc-900 border border-white/[0.07]">
-              CUT {segments.length > 0 ? activeIndex + 1 : 0} / {segments.length}
+          <div className="flex items-center gap-2 text-[10px] sm:text-[11px] font-mono text-zinc-400 shrink-0">
+            <span className="px-2 py-0.5 rounded bg-zinc-900 border border-white/[0.07] whitespace-nowrap">
+              CUT {segments.length > 0 ? activeIndex + 1 : 0}/{segments.length}
             </span>
           </div>
         </div>
