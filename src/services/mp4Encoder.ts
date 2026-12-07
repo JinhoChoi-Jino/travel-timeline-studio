@@ -222,7 +222,6 @@ async function decodeVideoSliceFramesWithFFmpeg(
 
     const startOffset = Math.max(0, seg.clip.clipStartTime ?? 0);
     const sliceDur = Math.max(0.2, seg.duration + 0.15);
-    const maxDim = Math.max(exportSpec.width, exportSpec.height);
 
     const args: string[] = [];
     if (startOffset > 0.05) {
@@ -234,7 +233,7 @@ async function decodeVideoSliceFramesWithFFmpeg(
       '-t',
       sliceDur.toFixed(3),
       '-vf',
-      `fps=${exportSpec.fps},scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease,format=yuvj420p`,
+      `fps=${exportSpec.fps},scale=${exportSpec.width}:${exportSpec.height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${exportSpec.width}:${exportSpec.height},format=yuvj420p`,
       '-q:v',
       '2',
       '-an',
@@ -319,8 +318,9 @@ class UniversalVideoFrameStepper {
     if (!this.prevSnapshotCanvas) {
       this.prevSnapshotCanvas = document.createElement('canvas');
     }
-    const maxDim = Math.max(this.exportSpec.width, this.exportSpec.height);
-    const scale = Math.min(1, maxDim / Math.max(w, h));
+    // Preserve full cover-crop resolution on both axes so drawCoverMedia never upscales blurry pixels
+    const coverScale = Math.max(this.exportSpec.width / w, this.exportSpec.height / h);
+    const scale = Math.min(1, coverScale);
     const cw = Math.max(2, Math.round(w * scale));
     const ch = Math.max(2, Math.round(h * scale));
     this.prevSnapshotCanvas.width = cw;
@@ -329,6 +329,8 @@ class UniversalVideoFrameStepper {
     if (!pCtx) return;
 
     try {
+      pCtx.imageSmoothingEnabled = true;
+      pCtx.imageSmoothingQuality = 'high';
       pCtx.drawImage(source, 0, 0, cw, ch);
       if (this.prevClipId && this.prevClipId !== this.activeClipId) {
         this.mediaOverrideMap.delete(this.prevClipId);
@@ -829,10 +831,14 @@ async function encodeWithWebCodecs(
     }
 
     // Render & encode frames at exact 24.000fps with Safari-safe video frame capture
-    // Smart Scene-Synced Keyframes:
-    //  1) Cut boundary start (new clip entry)
-    //  2) First clean frame immediately after crossfade settles (wipes transition macroblocks)
-    //  3) Shorter 1.0s GOP inside moving video clips vs 2.0s inside photo clips
+    // VBV-Aware Scene-Synced Keyframes:
+    //  1) NO duplicate pre-crossfade keyframe at `localTime = 0` (at `localTime = 0`, `blend = 0` is
+    //     still 100% the previous clip — firing an I-frame there drains the hardware VBV buffer right
+    //     as the crossfade starts, causing transition macroblocking).
+    //  2) ONE crisp keyframe on the very first frame immediately after the crossfade settles, locking
+    //     in full detail on the new photo or video clip.
+    //  3) 2.0s periodic GOP refresh on longer clips, suppressed within 0.65s of the next cut boundary
+    //     so the encoder's VBV bit reservoir is always 100% full entering the next crossfade.
     const totalFrames = Math.max(1, Math.ceil(totalDuration * fps));
     const maxVideoPct = pcmAudio && !includeAudio ? 84 : 94;
     let lastSegmentId: string | null = null;
@@ -858,11 +864,21 @@ async function encodeWithWebCodecs(
         videoStepper.mediaOverrideMap
       );
 
+      let isHardCutBoundary = false;
       const isNewSegment = activeSeg !== null && activeSeg.clip.id !== lastSegmentId;
       if (isNewSegment && activeSeg) {
         lastSegmentId = activeSeg.clip.id;
-        // First clip has no incoming crossfade; subsequent clips need a clean I-frame once fade ends
-        postCrossfadeKeyed = activeSeg.index === 0;
+        if (activeSeg.index === 0) {
+          postCrossfadeKeyed = true;
+        } else {
+          const crossfadeSec = getClipCrossfadeDuration(activeSeg, settings.transitionStyle);
+          if (crossfadeSec <= 0.001) {
+            postCrossfadeKeyed = true;
+            isHardCutBoundary = true;
+          } else {
+            postCrossfadeKeyed = false;
+          }
+        }
       }
 
       let isPostCrossfadeSettle = false;
@@ -871,17 +887,26 @@ async function encodeWithWebCodecs(
         const crossfadeSec = getClipCrossfadeDuration(activeSeg, settings.transitionStyle);
         if (localTime >= crossfadeSec) {
           postCrossfadeKeyed = true;
-          if (frameIdx - lastKeyFrameIdx >= 3) {
-            isPostCrossfadeSettle = true;
-          }
+          isPostCrossfadeSettle = true;
         }
       }
 
-      const maxGopFrames = activeSeg?.clip.kind === 'video' ? fps : fps * 2;
+      const maxGopFrames = fps * 2;
+      const timeUntilSegEnd = activeSeg ? activeSeg.endTime - timeSec : Infinity;
+      const isNearNextTransition =
+        activeSeg !== null &&
+        activeSeg.index < segments.length - 1 &&
+        timeUntilSegEnd < 0.65;
       const isPeriodicRefresh =
-        lastKeyFrameIdx < 0 || frameIdx - lastKeyFrameIdx >= maxGopFrames;
+        postCrossfadeKeyed &&
+        !isNearNextTransition &&
+        (lastKeyFrameIdx < 0 || frameIdx - lastKeyFrameIdx >= maxGopFrames);
+
       const keyFrame =
-        frameIdx === 0 || isNewSegment || isPostCrossfadeSettle || isPeriodicRefresh;
+        frameIdx === 0 ||
+        isHardCutBoundary ||
+        isPostCrossfadeSettle ||
+        isPeriodicRefresh;
       if (keyFrame) {
         lastKeyFrameIdx = frameIdx;
       }
@@ -1004,7 +1029,7 @@ async function encodeWithFFmpeg(
       renderTimelineFrame(ctx, segments, settings, timeSec, videoStepper.mediaOverrideMap);
 
       const frameBlob = await new Promise<Blob | null>((resolve) =>
-        exportCanvas?.toBlob(resolve, 'image/jpeg', 0.9)
+        exportCanvas?.toBlob(resolve, 'image/jpeg', 0.94)
       );
       if (!frameBlob) throw new Error('프레임 캡처에 실패했습니다.');
       const frameBytes = new Uint8Array(await frameBlob.arrayBuffer());
@@ -1055,13 +1080,13 @@ async function encodeWithFFmpeg(
       '-c:v',
       'libx264',
       '-profile:v',
-      'main',
+      'high',
       '-level:v',
       '4.0',
       '-preset',
       'veryfast',
       '-crf',
-      settings.exportQuality === '720p' ? '24' : '22',
+      settings.exportQuality === '720p' ? '20' : '18',
       '-pix_fmt',
       'yuv420p',
       '-movflags',

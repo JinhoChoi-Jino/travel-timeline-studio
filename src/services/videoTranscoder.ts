@@ -88,13 +88,13 @@ export async function transcodeVideoToH264Mp4(
 
     args.push(
       '-vf',
-      "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+      "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
       '-c:v',
       'libx264',
       '-preset',
       'ultrafast',
       '-crf',
-      '23',
+      '19',
       '-pix_fmt',
       'yuv420p',
       '-r',

@@ -52,22 +52,22 @@ export interface ExportSpec {
 export function getExportSpec(aspectRatio: AspectRatio, quality: ExportQuality): ExportSpec {
   if (quality === '720p') {
     if (aspectRatio === '9:16') {
-      return { width: 720, height: 1280, bitrate: 2_500_000, fps: 24, label: '720p 경량' };
+      return { width: 720, height: 1280, bitrate: 5_000_000, fps: 24, label: '720p 경량' };
     }
     if (aspectRatio === '1:1') {
-      return { width: 720, height: 720, bitrate: 2_200_000, fps: 24, label: '720p 경량' };
+      return { width: 720, height: 720, bitrate: 4_200_000, fps: 24, label: '720p 경량' };
     }
-    return { width: 1280, height: 720, bitrate: 2_500_000, fps: 24, label: '720p 경량' };
+    return { width: 1280, height: 720, bitrate: 5_000_000, fps: 24, label: '720p 경량' };
   }
 
-  // 1080p high quality
+  // 1080p high quality (Instagram Reels / YouTube Shorts HD standard headroom)
   if (aspectRatio === '9:16') {
-    return { width: 1080, height: 1920, bitrate: 4_000_000, fps: 24, label: '1080p 고화질' };
+    return { width: 1080, height: 1920, bitrate: 8_500_000, fps: 24, label: '1080p 고화질' };
   }
   if (aspectRatio === '1:1') {
-    return { width: 1080, height: 1080, bitrate: 3_500_000, fps: 24, label: '1080p 고화질' };
+    return { width: 1080, height: 1080, bitrate: 7_200_000, fps: 24, label: '1080p 고화질' };
   }
-  return { width: 1920, height: 1080, bitrate: 4_000_000, fps: 24, label: '1080p 고화질' };
+  return { width: 1920, height: 1080, bitrate: 8_500_000, fps: 24, label: '1080p 고화질' };
 }
 
 export interface MediaClip {
