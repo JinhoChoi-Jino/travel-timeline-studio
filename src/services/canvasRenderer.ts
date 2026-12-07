@@ -66,6 +66,8 @@ function drawCoverMedia(
   const dy = (height - drawH) / 2;
 
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.globalAlpha = clamp(alpha, 0, 1);
   ctx.drawImage(source, dx, dy, drawW, drawH);
   ctx.restore();
@@ -387,6 +389,18 @@ function drawBottomRightLocation(
 }
 
 /**
+ * Compute exact crossfade duration for a clip segment (shared by renderer & smart keyframe encoder).
+ */
+export function getClipCrossfadeDuration(
+  seg: ClipSegment,
+  transitionStyle: TimelineSettings['transitionStyle']
+): number {
+  return transitionStyle === 'fade'
+    ? Math.min(0.36, seg.duration * 0.3)
+    : Math.min(0.16, seg.duration * 0.15);
+}
+
+/**
  * Find the active segment at `timeSec` and render the exact frame to the target 2D canvas.
  * Shared identically by live PreviewStage and offline MP4 Export (WebCodecs & FFmpeg).
  */
@@ -430,7 +444,7 @@ export function renderTimelineFrame(
   const currZoom = seg.clip.kind === 'photo' ? 1.0 + progress * 0.055 : 1.0;
 
   // Smooth crossfade between consecutive clips
-  const crossfadeSec = settings.transitionStyle === 'fade' ? Math.min(0.36, seg.duration * 0.3) : Math.min(0.16, seg.duration * 0.15);
+  const crossfadeSec = getClipCrossfadeDuration(seg, settings.transitionStyle);
 
   if (prevSeg && localTime < crossfadeSec) {
     const blend = easeOutCubic(localTime / crossfadeSec);

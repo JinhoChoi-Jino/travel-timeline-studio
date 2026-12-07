@@ -12,7 +12,7 @@ import {
   renderTimelinePcmAudio,
   type RenderedPcmAudio,
 } from './bgmEngine';
-import { renderTimelineFrame } from './canvasRenderer';
+import { getClipCrossfadeDuration, renderTimelineFrame } from './canvasRenderer';
 import {
   loadImageElement,
   probeVideoElementPixels,
@@ -23,15 +23,15 @@ const EXPORT_FPS = 24;
 const AUDIO_CHANNELS = 2;
 const AUDIO_SAMPLE_RATE = 48000;
 
-// Prioritize Constrained Baseline / Baseline profiles + latencyMode: 'realtime'
-// so Apple VideoToolbox / Chrome encoders NEVER emit B-frames (WebCodecs lacks DTS,
-// and B-frames without ctts cause Google Drive server-side processing to hang forever).
+// Prioritize High / Main profiles (CABAC + 8x8 DCT = +20-30% sharper at the same bitrate)
+// paired with `latencyMode: 'realtime'` so Apple VideoToolbox / Chrome encoders STILL emit
+// zero B-frames (preventing Google Drive server-side processing hangs), plus VBR for transitions.
 const H264_CODEC_CANDIDATES = [
-  'avc1.42E028', // Constrained Baseline Level 4.0 (strictly no B-frames)
-  'avc1.420028', // Baseline Profile Level 4.0 (strictly no B-frames)
-  'avc1.4d4028', // Main Profile Level 4.0 (no B-frames with latencyMode: 'realtime')
-  'avc1.640028', // High Profile Level 4.0 (fallback with latencyMode: 'realtime')
-  'avc1.42E01F', // Constrained Baseline Level 3.1 (720p24)
+  'avc1.640028', // High Profile Level 4.0 (CABAC + 8x8 DCT, 0 B-frames with realtime)
+  'avc1.4d4028', // Main Profile Level 4.0 (CABAC, 0 B-frames with realtime)
+  'avc1.42E028', // Constrained Baseline Level 4.0 (universal fallback)
+  'avc1.420028', // Baseline Profile Level 4.0 (fallback)
+  'avc1.42E01F', // Constrained Baseline Level 3.1 (720p24 fallback)
 ];
 
 // Cache FFmpeg WASM core Blob URLs & persistent worker instance across exports
@@ -49,7 +49,7 @@ async function findSupportedWebCodecsConfig(exportSpec: ExportSpec): Promise<{
 
   let matchedVideoConfig: VideoEncoderConfig | null = null;
   for (const codec of H264_CODEC_CANDIDATES) {
-    const candidate: VideoEncoderConfig = {
+    const baseCandidate: VideoEncoderConfig = {
       codec,
       width: exportSpec.width,
       height: exportSpec.height,
@@ -58,15 +58,23 @@ async function findSupportedWebCodecsConfig(exportSpec: ExportSpec): Promise<{
       latencyMode: 'realtime',
       avc: { format: 'avc' },
     };
-    try {
-      const support = await VideoEncoder.isConfigSupported(candidate);
-      if (support.supported) {
-        matchedVideoConfig = candidate;
-        break;
+    const vbrCandidate: VideoEncoderConfig = {
+      ...baseCandidate,
+      bitrateMode: 'variable',
+    };
+
+    for (const candidate of [vbrCandidate, baseCandidate]) {
+      try {
+        const support = await VideoEncoder.isConfigSupported(candidate);
+        if (support.supported) {
+          matchedVideoConfig = candidate;
+          break;
+        }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Try next profile
     }
+    if (matchedVideoConfig) break;
   }
 
   if (!matchedVideoConfig) return null;
@@ -228,7 +236,7 @@ async function decodeVideoSliceFramesWithFFmpeg(
       '-vf',
       `fps=${exportSpec.fps},scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease,format=yuvj420p`,
       '-q:v',
-      '4',
+      '2',
       '-an',
       'sf_%04d.jpg'
     );
@@ -821,8 +829,15 @@ async function encodeWithWebCodecs(
     }
 
     // Render & encode frames at exact 24.000fps with Safari-safe video frame capture
+    // Smart Scene-Synced Keyframes:
+    //  1) Cut boundary start (new clip entry)
+    //  2) First clean frame immediately after crossfade settles (wipes transition macroblocks)
+    //  3) Shorter 1.0s GOP inside moving video clips vs 2.0s inside photo clips
     const totalFrames = Math.max(1, Math.ceil(totalDuration * fps));
     const maxVideoPct = pcmAudio && !includeAudio ? 84 : 94;
+    let lastSegmentId: string | null = null;
+    let postCrossfadeKeyed = true;
+    let lastKeyFrameIdx = -1;
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (signal?.aborted) {
@@ -835,7 +850,41 @@ async function encodeWithWebCodecs(
       const timeSec = frameIdx / fps;
       await videoStepper.advanceToFrame(segments, timeSec);
 
-      renderTimelineFrame(ctx, segments, settings, timeSec, videoStepper.mediaOverrideMap);
+      const activeSeg = renderTimelineFrame(
+        ctx,
+        segments,
+        settings,
+        timeSec,
+        videoStepper.mediaOverrideMap
+      );
+
+      const isNewSegment = activeSeg !== null && activeSeg.clip.id !== lastSegmentId;
+      if (isNewSegment && activeSeg) {
+        lastSegmentId = activeSeg.clip.id;
+        // First clip has no incoming crossfade; subsequent clips need a clean I-frame once fade ends
+        postCrossfadeKeyed = activeSeg.index === 0;
+      }
+
+      let isPostCrossfadeSettle = false;
+      if (!postCrossfadeKeyed && activeSeg && activeSeg.index > 0) {
+        const localTime = Math.max(0, timeSec - activeSeg.startTime);
+        const crossfadeSec = getClipCrossfadeDuration(activeSeg, settings.transitionStyle);
+        if (localTime >= crossfadeSec) {
+          postCrossfadeKeyed = true;
+          if (frameIdx - lastKeyFrameIdx >= 3) {
+            isPostCrossfadeSettle = true;
+          }
+        }
+      }
+
+      const maxGopFrames = activeSeg?.clip.kind === 'video' ? fps : fps * 2;
+      const isPeriodicRefresh =
+        lastKeyFrameIdx < 0 || frameIdx - lastKeyFrameIdx >= maxGopFrames;
+      const keyFrame =
+        frameIdx === 0 || isNewSegment || isPostCrossfadeSettle || isPeriodicRefresh;
+      if (keyFrame) {
+        lastKeyFrameIdx = frameIdx;
+      }
 
       const frameStartUs = Math.round((frameIdx * 1_000_000) / fps);
       const frameNextUs = Math.round(((frameIdx + 1) * 1_000_000) / fps);
@@ -844,7 +893,6 @@ async function encodeWithWebCodecs(
         duration: Math.max(1, frameNextUs - frameStartUs),
       });
 
-      const keyFrame = frameIdx % (fps * 2) === 0;
       videoEncoder.encode(videoFrame, { keyFrame });
       videoFrame.close();
 
