@@ -61,12 +61,36 @@ export function saveRuntimeGoogleClientId(clientId: string): void {
   }
 }
 
+/**
+ * Enforce HTTPS for any proxy URL that receives an OAuth Bearer token
+ * (permits http://localhost and http://127.0.0.1 only for local development).
+ */
+function normalizeSafeProxyUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return '';
+    const isLocalDev =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalDev) {
+      return '';
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 /** Resolve Cloudflare Worker CORS Proxy URL from VITE_CORS_PROXY_URL or optional local override */
 export function getCorsProxyUrl(): string {
-  const envUrl = (import.meta.env.VITE_CORS_PROXY_URL as string | undefined)?.trim() ?? '';
+  const envUrl = normalizeSafeProxyUrl(
+    (import.meta.env.VITE_CORS_PROXY_URL as string | undefined) ?? ''
+  );
   if (envUrl) return envUrl;
   try {
-    return localStorage.getItem(CORS_PROXY_STORAGE_KEY)?.trim() ?? '';
+    return normalizeSafeProxyUrl(localStorage.getItem(CORS_PROXY_STORAGE_KEY) ?? '');
   } catch {
     return '';
   }
@@ -74,9 +98,9 @@ export function getCorsProxyUrl(): string {
 
 export function saveRuntimeCorsProxyUrl(proxyUrl: string): void {
   try {
-    const trimmed = proxyUrl.trim();
-    if (trimmed) {
-      localStorage.setItem(CORS_PROXY_STORAGE_KEY, trimmed);
+    const safeUrl = normalizeSafeProxyUrl(proxyUrl);
+    if (safeUrl) {
+      localStorage.setItem(CORS_PROXY_STORAGE_KEY, safeUrl);
     } else {
       localStorage.removeItem(CORS_PROXY_STORAGE_KEY);
     }
